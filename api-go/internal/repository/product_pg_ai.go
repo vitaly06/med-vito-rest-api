@@ -165,7 +165,15 @@ func (r *ProductPG) ListProductsForModeration(ctx context.Context, filter string
 			p.id,
 			p.name,
 			p.price,
-			p.images,
+			CASE
+				WHEN COALESCE(array_length(p.images, 1), 0) > 0 THEN
+					CASE
+						WHEN p.images[1] LIKE 'data:image/%' AND length(p.images[1]) > 32768
+							THEN ARRAY['/admin/moderation/products/' || p.id::text || '/thumb']
+						ELSE ARRAY[p.images[1]]
+					END
+				ELSE ARRAY[]::text[]
+			END,
 			p."moderateState"::text,
 			p."moderationRejectionReason",
 			p."createdAt",
