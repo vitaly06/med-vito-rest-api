@@ -347,7 +347,6 @@ type BannerHistoryRow struct {
 	Place         string    `json:"place"`
 	NavigateToURL string    `json:"navigateToUrl"`
 	ModerateState string    `json:"moderateState"`
-	IsHide        bool      `json:"isHide"`
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
 	User          struct {
@@ -366,7 +365,7 @@ func (r *BannerPG) ListHistory(ctx context.Context, status string) ([]BannerHist
 		args = append(args, st)
 	}
 	q := `
-		SELECT b.id, b.name, b."photoUrl", b.place::text, b."navigateToUrl", b."moderateState"::text, b."isHide", b."createdAt", b."updatedAt",
+		SELECT b.id, b.name, b."photoUrl", b.place::text, b."navigateToUrl", COALESCE(b."moderateState"::text, 'MODERATE'), b."createdAt", b."updatedAt",
 			u.id, COALESCE(u."fullName", ''), u.photo
 		FROM "Banner" b
 		JOIN "User" u ON u.id = b."userId"
@@ -382,7 +381,7 @@ func (r *BannerPG) ListHistory(ctx context.Context, status string) ([]BannerHist
 		var row BannerHistoryRow
 		if err := rows.Scan(
 			&row.ID, &row.Name, &row.PhotoURL, &row.Place, &row.NavigateToURL,
-			&row.ModerateState, &row.IsHide, &row.CreatedAt, &row.UpdatedAt,
+			&row.ModerateState, &row.CreatedAt, &row.UpdatedAt,
 			&row.User.ID, &row.User.FullName, &row.User.Photo,
 		); err != nil {
 			return nil, err
