@@ -40,7 +40,13 @@ func RegisterModerationRoutes(app fiber.Router, moderation *service.ModerationAd
 		if err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Некорректный id"})
 		}
-		raw, ct, redirectURL, err := moderation.GetProductThumb(c.UserContext(), int32(id))
+		idx := 0
+		if raw := c.Query("idx"); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
+				idx = parsed
+			}
+		}
+		raw, ct, redirectURL, err := moderation.GetProductThumb(c.UserContext(), int32(id), idx)
 		if err != nil {
 			return writeAppError(c, err)
 		}

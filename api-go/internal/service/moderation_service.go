@@ -704,7 +704,7 @@ func (s *ModerationAdminService) RecheckAI(ctx context.Context) (int64, error) {
 	return s.repo.ResetProductsForAIModeration(ctx)
 }
 
-func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID int32) ([]byte, string, string, error) {
+func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID int32, imageIndex int) ([]byte, string, string, error) {
 	_, images, err := s.repo.GetProductOwnerAndImages(ctx, productID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
@@ -712,29 +712,45 @@ func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID 
 		}
 		return nil, "", "", err
 	}
-	if len(images) == 0 || strings.TrimSpace(images[0]) == "" {
+	if len(images) == 0 {
 		return nil, "", "", &AppError{404, "Изображение не найдено"}
 	}
-	img0 := strings.TrimSpace(images[0])
-	if !strings.HasPrefix(img0, "data:image/") {
-		return nil, "", img0, nil
+	if imageIndex < 0 || imageIndex >= len(images) {
+		imageIndex = 0
 	}
-	commaIdx := strings.IndexByte(img0, ',')
-	if commaIdx < 0 {
-		return nil, "", "", &AppError{400, "Некорректный формат изображения"}
+	img0 := strings.TrimSpace(images[imageIndex])
+	if img0 == "" {
+		return nil, "", "", &AppError{404, "Изображение не найдено"}
 	}
-	meta := img0[len("data:"):commaIdx]
-	contentType := "image/jpeg"
-	if semiIdx := strings.IndexByte(meta, ';'); semiIdx > 0 {
-		contentType = meta[:semiIdx]
-	} else if meta != "" {
-		contentType = meta
+
+	if strings.HasPrefix(img0, "data:") {
+		commaIdx := strings.IndexByte(img0, ',')
+		if commaIdx < 0 {
+			return nil, "", "", &AppError{400, "Некорректный формат изображения"}
+		}
+		meta := img0[len("data:"):commaIdx]
+		contentType := "image/jpeg"
+		if semiIdx := strings.IndexByte(meta, ';'); semiIdx > 0 {
+			contentType = meta[:semiIdx]
+		} else if meta != "" {
+			contentType = meta
+		}
+		raw, err := base64.StdEncoding.DecodeString(img0[commaIdx+1:])
+		if err != nil {
+			return nil, "", "", &AppError{400, "Ошибка декодирования изображения"}
+		}
+		return raw, contentType, "", nil
 	}
-	raw, err := base64.StdEncoding.DecodeString(img0[commaIdx+1:])
-	if err != nil {
-		return nil, "", "", &AppError{400, "Ошибка декодирования изображения"}
+
+	// Сырой base64 без data: (длинная строка без схемы URL)
+	if len(img0) > 512 && !strings.HasPrefix(img0, "http://") && !strings.HasPrefix(img0, "https://") && !strings.HasPrefix(img0, "/") {
+		raw, err := base64.StdEncoding.DecodeString(img0)
+		if err == nil && len(raw) > 0 {
+			return raw, "image/jpeg", "", nil
+		}
 	}
-	return raw, contentType, "", nil
+
+	return nil, "", img0, nil
 }
 
 func (s *ModerationAdminService) ListProducts(ctx context.Context, filter string, page, pageSize int) (map[string]any, error) {
@@ -758,7 +774,7 @@ func (s *ModerationAdminService) ListProducts(ctx context.Context, filter string
 		thumbs := make([]string, 0, 1)
 		if len(item.Images) > 0 && strings.TrimSpace(item.Images[0]) != "" {
 			img0 := strings.TrimSpace(item.Images[0])
-			if strings.HasPrefix(img0, "data:image/") && len(img0) > 32*1024 {
+			if len(img0) > 512 || strings.HasPrefix(img0, "data:") {
 				img0 = fmt.Sprintf("/admin/moderation/products/%d/thumb", item.ID)
 			}
 			thumbs = append(thumbs, img0)
@@ -816,12 +832,23 @@ func (s *ModerationAdminService) GetProduct(ctx context.Context, productID int32
 		typeMap = map[string]any{"id": *item.TypeID, "name": item.TypeName}
 	}
 
+	safeImages := make([]string, 0, len(item.Images))
+	for idx, img := range item.Images {
+		trimmed := strings.TrimSpace(img)
+		if len(trimmed) > 512 || strings.HasPrefix(trimmed, "data:") {
+			trimmed = fmt.Sprintf("/admin/moderation/products/%d/thumb?idx=%d", item.ID, idx)
+		}
+		if trimmed != "" {
+			safeImages = append(safeImages, trimmed)
+		}
+	}
+
 	out := map[string]any{
 		"id":                        item.ID,
 		"name":                      item.Name,
 		"price":                     item.Price,
 		"description":               item.Description,
-		"images":                    item.Images,
+		"images":                    safeImages,
 		"videoUrl":                  item.VideoURL,
 		"moderateState":             item.ModerateState,
 		"moderationRejectionReason": item.ModerationRejectionReason,

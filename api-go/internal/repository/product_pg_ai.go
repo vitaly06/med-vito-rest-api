@@ -168,7 +168,7 @@ func (r *ProductPG) ListProductsForModeration(ctx context.Context, filter string
 			CASE
 				WHEN COALESCE(array_length(p.images, 1), 0) > 0 THEN
 					CASE
-						WHEN p.images[1] LIKE 'data:image/%' AND length(p.images[1]) > 32768
+						WHEN length(p.images[1]) > 512 OR p.images[1] LIKE 'data:%'
 							THEN ARRAY['/admin/moderation/products/' || p.id::text || '/thumb']
 						ELSE ARRAY[p.images[1]]
 					END
