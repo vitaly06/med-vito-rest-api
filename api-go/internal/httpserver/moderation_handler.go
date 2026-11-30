@@ -29,6 +29,23 @@ func RegisterModerationRoutes(app fiber.Router, moderation *service.ModerationAd
 		return c.JSON(out)
 	})
 
+	g.Get("/products/:id/thumb", mod, func(c *fiber.Ctx) error {
+		id, err := strconv.ParseInt(c.Params("id"), 10, 32)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Некорректный id"})
+		}
+		raw, ct, redirectURL, err := moderation.GetProductThumb(c.UserContext(), int32(id))
+		if err != nil {
+			return writeAppError(c, err)
+		}
+		if redirectURL != "" {
+			return c.Redirect(redirectURL, fiber.StatusFound)
+		}
+		c.Set("Content-Type", ct)
+		c.Set("Cache-Control", "private, max-age=3600")
+		return c.Send(raw)
+	})
+
 	g.Get("/products/:id", mod, func(c *fiber.Ctx) error {
 		id, err := strconv.ParseInt(c.Params("id"), 10, 32)
 		if err != nil {

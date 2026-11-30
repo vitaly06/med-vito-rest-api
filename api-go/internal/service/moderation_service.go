@@ -608,6 +608,39 @@ func (s *ModerationAdminService) RecheckAI(ctx context.Context) (int64, error) {
 	return s.repo.ResetProductsForAIModeration(ctx)
 }
 
+func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID int32) ([]byte, string, string, error) {
+	_, images, err := s.repo.GetProductOwnerAndImages(ctx, productID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, "", "", &AppError{404, "Товар не найден"}
+		}
+		return nil, "", "", err
+	}
+	if len(images) == 0 || strings.TrimSpace(images[0]) == "" {
+		return nil, "", "", &AppError{404, "Изображение не найдено"}
+	}
+	img0 := strings.TrimSpace(images[0])
+	if !strings.HasPrefix(img0, "data:image/") {
+		return nil, "", img0, nil
+	}
+	commaIdx := strings.IndexByte(img0, ',')
+	if commaIdx < 0 {
+		return nil, "", "", &AppError{400, "Некорректный формат изображения"}
+	}
+	meta := img0[len("data:"):commaIdx]
+	contentType := "image/jpeg"
+	if semiIdx := strings.IndexByte(meta, ';'); semiIdx > 0 {
+		contentType = meta[:semiIdx]
+	} else if meta != "" {
+		contentType = meta
+	}
+	raw, err := base64.StdEncoding.DecodeString(img0[commaIdx+1:])
+	if err != nil {
+		return nil, "", "", &AppError{400, "Ошибка декодирования изображения"}
+	}
+	return raw, contentType, "", nil
+}
+
 func (s *ModerationAdminService) ListProducts(ctx context.Context, filter string, page int) (map[string]any, error) {
 	items, total, err := s.repo.ListProductsForModeration(ctx, filter, page, 20)
 	if err != nil {
@@ -620,11 +653,19 @@ func (s *ModerationAdminService) ListProducts(ctx context.Context, filter string
 
 	result := make([]map[string]any, 0, len(items))
 	for _, item := range items {
+		thumbs := make([]string, 0, 1)
+		if len(item.Images) > 0 && strings.TrimSpace(item.Images[0]) != "" {
+			img0 := strings.TrimSpace(item.Images[0])
+			if strings.HasPrefix(img0, "data:image/") && len(img0) > 32*1024 {
+				img0 = fmt.Sprintf("/admin/moderation/products/%d/thumb", item.ID)
+			}
+			thumbs = append(thumbs, img0)
+		}
 		result = append(result, map[string]any{
 			"id":                        item.ID,
 			"name":                      item.Name,
 			"price":                     item.Price,
-			"images":                    item.Images,
+			"images":                    thumbs,
 			"moderateState":             item.ModerateState,
 			"moderationRejectionReason": item.ModerationRejectionReason,
 			"createdAt":                 item.CreatedAt,
