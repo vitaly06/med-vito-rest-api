@@ -641,14 +641,20 @@ func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID 
 	return raw, contentType, "", nil
 }
 
-func (s *ModerationAdminService) ListProducts(ctx context.Context, filter string, page int) (map[string]any, error) {
-	items, total, err := s.repo.ListProductsForModeration(ctx, filter, page, 20)
+func (s *ModerationAdminService) ListProducts(ctx context.Context, filter string, page, pageSize int) (map[string]any, error) {
+	if pageSize <= 0 {
+		pageSize = 10
+	}
+	if pageSize > 50 {
+		pageSize = 50
+	}
+	items, total, err := s.repo.ListProductsForModeration(ctx, filter, page, pageSize)
 	if err != nil {
 		return nil, err
 	}
 	pages := 0
 	if total > 0 {
-		pages = int(math.Ceil(float64(total) / 20))
+		pages = int(math.Ceil(float64(total) / float64(pageSize)))
 	}
 
 	result := make([]map[string]any, 0, len(items))
