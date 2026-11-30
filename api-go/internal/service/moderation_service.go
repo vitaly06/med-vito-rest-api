@@ -486,9 +486,10 @@ func (s *ModerationService) moderateImage(ctx context.Context, imageURL string) 
 	}
 
 	payload := map[string]any{
-		"model":       modelURI,
-		"max_tokens":  150,
-		"temperature": 0.05,
+		"model":            modelURI,
+		"max_tokens":       300,
+		"temperature":      0.05,
+		"reasoning_effort": "none",
 		"messages": []map[string]any{
 			{
 				"role": "user",
