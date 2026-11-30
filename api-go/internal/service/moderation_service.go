@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"log"
 	"math"
@@ -14,6 +18,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 
 	"med-vito/api-go/internal/config"
 	"med-vito/api-go/internal/domain"
@@ -588,68 +595,101 @@ func (s *ModerationService) downloadImageAsBase64(ctx context.Context, imageURL 
 		return "", "", errors.New("empty image url")
 	}
 
+	var rawBytes []byte
+
 	// 1. Data URI: data:image/png;base64,....
 	if strings.HasPrefix(trimmed, "data:") {
 		parts := strings.SplitN(trimmed, ",", 2)
-		if len(parts) == 2 {
-			mimeType := "image/jpeg"
-			meta := parts[0]
-			metaWithoutPrefix := strings.TrimPrefix(meta, "data:")
-			subParts := strings.Split(metaWithoutPrefix, ";")
-			if len(subParts) > 0 && strings.TrimSpace(subParts[0]) != "" {
-				mimeType = strings.TrimSpace(subParts[0])
+		if len(parts) != 2 {
+			return "", "", errors.New("invalid data URI")
+		}
+		data, err := base64.StdEncoding.DecodeString(parts[1])
+		if err != nil {
+			return "", "", fmt.Errorf("base64 decode error: %w", err)
+		}
+		rawBytes = data
+	} else {
+		// 2. Относительный или полный URL
+		targetURL := trimmed
+		if strings.HasPrefix(trimmed, "/") {
+			baseURL := strings.TrimRight(s.cfg.BaseURL, "/")
+			if baseURL == "" {
+				baseURL = "http://localhost:3000"
 			}
-			return parts[1], mimeType, nil
+			targetURL = baseURL + trimmed
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return "", "", err
+		}
+		req.Header.Set("User-Agent", visionModerationUserAgent)
+
+		client := *s.httpClient
+		client.Timeout = visionImageDownloadTimeout
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", "", err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			rawBody, _ := io.ReadAll(resp.Body)
+			return "", "", fmt.Errorf("download status %d body=%s", resp.StatusCode, string(rawBody))
+		}
+
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return "", "", err
+		}
+		rawBytes = data
+	}
+
+	if len(rawBytes) == 0 {
+		return "", "", errors.New("empty image data")
+	}
+
+	// Декодируем изображение (поддерживает JPEG, PNG, GIF, WebP)
+	// и всегда перекодируем в чистый стандартный JPEG, чтобы исключить
+	// ошибку Yandex Vision "image: unknown format" для WebP/JFIF.
+	img, _, err := image.Decode(bytes.NewReader(rawBytes))
+	if err == nil && img != nil {
+		img = downscaleImage(img, 1280)
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 82}); err == nil {
+			return base64.StdEncoding.EncodeToString(buf.Bytes()), "image/jpeg", nil
 		}
 	}
 
-	// 2. Относительный URL вида /uploads/...
-	targetURL := trimmed
-	if strings.HasPrefix(trimmed, "/") {
-		baseURL := strings.TrimRight(s.cfg.BaseURL, "/")
-		if baseURL == "" {
-			baseURL = "http://localhost:3000"
-		}
-		targetURL = baseURL + trimmed
-	}
+	return base64.StdEncoding.EncodeToString(rawBytes), "image/jpeg", nil
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return "", "", err
+func downscaleImage(img image.Image, maxSide int) image.Image {
+	if img == nil || maxSide <= 0 {
+		return img
 	}
-	req.Header.Set("User-Agent", visionModerationUserAgent)
-
-	client := *s.httpClient
-	client.Timeout = visionImageDownloadTimeout
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", "", err
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= maxSide && h <= maxSide {
+		return img
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		rawBody, _ := io.ReadAll(resp.Body)
-		return "", "", fmt.Errorf("download status %d body=%s", resp.StatusCode, string(rawBody))
+	newW, newH := w, h
+	if w >= h {
+		newW = maxSide
+		newH = int(float64(h) * (float64(maxSide) / float64(w)))
+	} else {
+		newH = maxSide
+		newW = int(float64(w) * (float64(maxSide) / float64(h)))
 	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", "", err
+	if newW < 1 {
+		newW = 1
 	}
-	mimeType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if mimeType == "" || mimeType == "application/octet-stream" {
-		lower := strings.ToLower(trimmed)
-		if strings.HasSuffix(lower, ".png") {
-			mimeType = "image/png"
-		} else if strings.HasSuffix(lower, ".webp") {
-			mimeType = "image/webp"
-		} else if strings.HasSuffix(lower, ".gif") {
-			mimeType = "image/gif"
-		} else {
-			mimeType = "image/jpeg"
-		}
+	if newH < 1 {
+		newH = 1
 	}
-	return base64.StdEncoding.EncodeToString(body), mimeType, nil
+	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, b, xdraw.Over, nil)
+	return dst
 }
 
 type ModerationAdminService struct {
