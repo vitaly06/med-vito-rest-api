@@ -108,7 +108,7 @@ func Load() Config {
 		}
 	}
 	aiVisionEnabledStr := strings.ToLower(strings.TrimSpace(os.Getenv("AI_VISION_MODERATION_ENABLED")))
-	aiVisionEnabled := aiVisionEnabledStr == "true" || aiVisionEnabledStr == "1" || aiVisionEnabledStr == "yes"
+	aiVisionEnabled := aiVisionEnabledStr != "false" && aiVisionEnabledStr != "0" && aiVisionEnabledStr != "no"
 	aiVisionModel := strings.TrimSpace(os.Getenv("AI_VISION_MODEL"))
 	if aiVisionModel == "" {
 		aiVisionModel = "qwen3.6-35b-a3b"

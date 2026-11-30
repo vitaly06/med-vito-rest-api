@@ -153,10 +153,11 @@ func (s *ModerationService) Enabled() bool {
 
 func (s *ModerationService) Start(ctx context.Context) {
 	if !s.Enabled() {
-		log.Printf("AI moderation worker disabled")
+		log.Printf("AI moderation worker disabled (AI_MODERATION_ENABLED is false or Yandex credentials missing)")
 		return
 	}
-	log.Printf("AI moderation worker started. Poll interval: %ds", int(math.Round(s.pollInterval.Seconds())))
+	log.Printf("AI moderation worker started. Poll interval: %ds, Vision enabled: %t (model: %s)",
+		int(math.Round(s.pollInterval.Seconds())), s.cfg.AIVisionEnabled, s.cfg.AIVisionModel)
 	go s.run(ctx)
 }
 
@@ -228,15 +229,20 @@ func (s *ModerationService) processProduct(ctx context.Context, product reposito
 	visionReason := ""
 	visionTechnicalFailure := false
 
-	if s.cfg.AIVisionEnabled && len(product.Images) > 0 {
-		for _, imageURL := range product.Images {
+	if !s.cfg.AIVisionEnabled {
+		log.Printf("AI moderation worker: [#%d] Vision moderation disabled (AI_VISION_MODERATION_ENABLED=false)", product.ID)
+	} else if len(product.Images) == 0 {
+		log.Printf("AI moderation worker: [#%d] Vision moderation skipped (product has 0 images)", product.ID)
+	} else {
+		log.Printf("AI moderation worker: [#%d] Vision moderation checking %d image(s)...", product.ID, len(product.Images))
+		for idx, imageURL := range product.Images {
 			visionResult, err := s.moderateImage(ctx, imageURL)
 			if err != nil {
-				log.Printf("AI moderation worker: [#%d] vision moderation error: %v", product.ID, err)
+				log.Printf("AI moderation worker: [#%d] Vision [%d/%d] error: %v", product.ID, idx+1, len(product.Images), err)
 				visionTechnicalFailure = true
 				continue
 			}
-			log.Printf("AI moderation worker: [#%d] Vision [%s] -> %s", product.ID, imageURL, visionResult.Decision)
+			log.Printf("AI moderation worker: [#%d] Vision [%d/%d] -> %s%s", product.ID, idx+1, len(product.Images), visionResult.Decision, formatReasonSuffix(visionResult.Reason))
 
 			if visionResult.Decision == "MANUAL" && visionResult.Reason == visionTechnicalErrorReason {
 				visionTechnicalFailure = true
@@ -486,10 +492,9 @@ func (s *ModerationService) moderateImage(ctx context.Context, imageURL string) 
 	}
 
 	payload := map[string]any{
-		"model":            modelURI,
-		"max_tokens":       300,
-		"temperature":      0.05,
-		"reasoning_effort": "none",
+		"model":       modelURI,
+		"max_tokens":  1500,
+		"temperature": 0.05,
 		"messages": []map[string]any{
 			{
 				"role": "user",
@@ -539,20 +544,32 @@ func (s *ModerationService) moderateImage(ctx context.Context, imageURL string) 
 	var response struct {
 		Choices []struct {
 			Message struct {
-				Content string `json:"content"`
+				Content          *string `json:"content"`
+				ReasoningContent *string `json:"reasoning_content"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(rawBody, &response); err != nil {
-		log.Printf("AI moderation worker: [Vision] decode error: %v", err)
+		log.Printf("AI moderation worker: [Vision] decode error: %v, rawBody=%s", err, string(rawBody))
 		return fallbackVisionResult(), nil
 	}
-	if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
-		log.Printf("AI moderation worker: [Vision] response missing choices[0].message.content")
+	if len(response.Choices) == 0 {
+		log.Printf("AI moderation worker: [Vision] response missing choices: %s", string(rawBody))
 		return fallbackVisionResult(), nil
 	}
 
-	cleaned := cleanupModelJSON(response.Choices[0].Message.Content)
+	var rawText string
+	if response.Choices[0].Message.Content != nil && strings.TrimSpace(*response.Choices[0].Message.Content) != "" {
+		rawText = *response.Choices[0].Message.Content
+	} else if response.Choices[0].Message.ReasoningContent != nil && strings.TrimSpace(*response.Choices[0].Message.ReasoningContent) != "" {
+		log.Printf("AI moderation worker: [Vision] Content is empty, falling back to ReasoningContent")
+		rawText = *response.Choices[0].Message.ReasoningContent
+	} else {
+		log.Printf("AI moderation worker: [Vision] response missing content and reasoning_content: %s", string(rawBody))
+		return fallbackVisionResult(), nil
+	}
+
+	cleaned := cleanupModelJSON(rawText)
 	var parsed VisionModerationResult
 	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
 		log.Printf("AI moderation worker: [Vision] parse error: %v input=%s", err, cleaned)
@@ -566,7 +583,37 @@ func (s *ModerationService) moderateImage(ctx context.Context, imageURL string) 
 }
 
 func (s *ModerationService) downloadImageAsBase64(ctx context.Context, imageURL string) (string, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+	trimmed := strings.TrimSpace(imageURL)
+	if trimmed == "" {
+		return "", "", errors.New("empty image url")
+	}
+
+	// 1. Data URI: data:image/png;base64,....
+	if strings.HasPrefix(trimmed, "data:") {
+		parts := strings.SplitN(trimmed, ",", 2)
+		if len(parts) == 2 {
+			mimeType := "image/jpeg"
+			meta := parts[0]
+			metaWithoutPrefix := strings.TrimPrefix(meta, "data:")
+			subParts := strings.Split(metaWithoutPrefix, ";")
+			if len(subParts) > 0 && strings.TrimSpace(subParts[0]) != "" {
+				mimeType = strings.TrimSpace(subParts[0])
+			}
+			return parts[1], mimeType, nil
+		}
+	}
+
+	// 2. Относительный URL вида /uploads/...
+	targetURL := trimmed
+	if strings.HasPrefix(trimmed, "/") {
+		baseURL := strings.TrimRight(s.cfg.BaseURL, "/")
+		if baseURL == "" {
+			baseURL = "http://localhost:3000"
+		}
+		targetURL = baseURL + trimmed
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return "", "", err
 	}
@@ -590,8 +637,17 @@ func (s *ModerationService) downloadImageAsBase64(ctx context.Context, imageURL 
 		return "", "", err
 	}
 	mimeType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if mimeType == "" {
-		mimeType = "image/jpeg"
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		lower := strings.ToLower(trimmed)
+		if strings.HasSuffix(lower, ".png") {
+			mimeType = "image/png"
+		} else if strings.HasSuffix(lower, ".webp") {
+			mimeType = "image/webp"
+		} else if strings.HasSuffix(lower, ".gif") {
+			mimeType = "image/gif"
+		} else {
+			mimeType = "image/jpeg"
+		}
 	}
 	return base64.StdEncoding.EncodeToString(body), mimeType, nil
 }
@@ -826,7 +882,16 @@ func (s *ModerationAdminService) Summary(ctx context.Context, days int) (map[str
 }
 
 func cleanupModelJSON(raw string) string {
-	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "```json", ""), "```", ""))
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.ReplaceAll(trimmed, "```json", "")
+	trimmed = strings.ReplaceAll(trimmed, "```", "")
+	trimmed = strings.TrimSpace(trimmed)
+	start := strings.Index(trimmed, "{")
+	end := strings.LastIndex(trimmed, "}")
+	if start >= 0 && end > start {
+		return trimmed[start : end+1]
+	}
+	return trimmed
 }
 
 func fallbackTextResult() *TextModerationResult {
