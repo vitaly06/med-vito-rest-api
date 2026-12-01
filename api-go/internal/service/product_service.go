@@ -276,6 +276,9 @@ func (s *ProductService) CreateProduct(ctx context.Context, userID int32, name, 
 	if strings.TrimSpace(name) == "" {
 		return nil, &AppError{400, "Название обязательно"}
 	}
+	if err := validateProductNameLength(name); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(state) == "" {
 		return nil, &AppError{400, "Состояние обязательно (NEW или USED)"}
 	}
@@ -426,6 +429,8 @@ func (s *ProductService) CreateDraft(ctx context.Context, userID int32, name, pr
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "Черновик"
+	} else if err := validateProductNameLength(name); err != nil {
+		return nil, err
 	}
 	address = strings.TrimSpace(address)
 	if address == "" {

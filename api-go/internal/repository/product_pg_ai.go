@@ -87,7 +87,7 @@ func (r *ProductPG) ListPendingAIModeration(ctx context.Context, limit int) ([]A
 	rows, err := r.pool.Query(ctx, `
 		SELECT
 			p.id,
-			p.name,
+			CASE WHEN char_length(p.name) > 200 THEN left(p.name, 200) ELSE p.name END,
 			p.description,
 			p.price,
 			p.images,
@@ -163,7 +163,7 @@ func (r *ProductPG) ListProductsForModeration(ctx context.Context, filter string
 	rows, err := r.pool.Query(ctx, `
 		SELECT
 			p.id,
-			p.name,
+			CASE WHEN char_length(p.name) > 200 THEN left(p.name, 200) || '…' ELSE p.name END,
 			p.price,
 			CASE
 				WHEN COALESCE(array_length(p.images, 1), 0) > 0 THEN
@@ -236,7 +236,7 @@ func (r *ProductPG) GetModerationProductByID(ctx context.Context, productID int3
 	err := r.pool.QueryRow(ctx, `
 		SELECT
 			p.id,
-			p.name,
+			CASE WHEN char_length(p.name) > 200 THEN left(p.name, 200) || '…' ELSE p.name END,
 			p.price,
 			p.description,
 			p.images,

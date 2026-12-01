@@ -5,11 +5,19 @@ import (
 )
 
 const (
-	freeMaxImages  = 8
-	paidMaxImages  = 15
-	freeDescMaxLen = 2000
-	paidDescMaxLen = 7000
+	freeMaxImages     = 8
+	paidMaxImages     = 15
+	freeDescMaxLen    = 2000
+	paidDescMaxLen    = 7000
+	maxProductNameLen = 200
 )
+
+func validateProductNameLength(name string) error {
+	if len([]rune(strings.TrimSpace(name))) > maxProductNameLen {
+		return &AppError{400, "Название объявления не должно превышать 200 символов"}
+	}
+	return nil
+}
 
 func validateProductContentLimits(imagesCount int, description string, paid bool) error {
 	maxImages := freeMaxImages

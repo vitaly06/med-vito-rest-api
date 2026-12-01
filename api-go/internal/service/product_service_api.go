@@ -137,6 +137,9 @@ func (s *ProductService) UpdateProduct(ctx context.Context, productID, userID in
 	var quantityPtr *int32
 	var pricePtr *int32
 	if strings.TrimSpace(name) != "" {
+		if err := validateProductNameLength(name); err != nil {
+			return nil, err
+		}
 		v := strings.TrimSpace(name)
 		namePtr = &v
 	}
