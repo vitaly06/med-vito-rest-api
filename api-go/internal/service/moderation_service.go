@@ -688,8 +688,24 @@ func downscaleImage(img image.Image, maxSide int) image.Image {
 		newH = 1
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, b, xdraw.Over, nil)
+	xdraw.BiLinear.Scale(dst, dst.Bounds(), img, b, xdraw.Over, nil)
 	return dst
+}
+
+func shrinkRawImage(raw []byte, maxSide int, fallbackCT string) ([]byte, string) {
+	if len(raw) == 0 {
+		return raw, fallbackCT
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || img == nil {
+		return raw, fallbackCT
+	}
+	img = downscaleImage(img, maxSide)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+		return raw, fallbackCT
+	}
+	return buf.Bytes(), "image/jpeg"
 }
 
 type ModerationAdminService struct {
@@ -704,7 +720,7 @@ func (s *ModerationAdminService) RecheckAI(ctx context.Context) (int64, error) {
 	return s.repo.ResetProductsForAIModeration(ctx)
 }
 
-func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID int32, imageIndex int) ([]byte, string, string, error) {
+func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID int32, imageIndex int, full bool) ([]byte, string, string, error) {
 	_, images, err := s.repo.GetProductOwnerAndImages(ctx, productID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
@@ -723,6 +739,11 @@ func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID 
 		return nil, "", "", &AppError{404, "Изображение не найдено"}
 	}
 
+	maxSide := 400
+	if full {
+		maxSide = 1280
+	}
+
 	if strings.HasPrefix(img0, "data:") {
 		commaIdx := strings.IndexByte(img0, ',')
 		if commaIdx < 0 {
@@ -739,14 +760,16 @@ func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID 
 		if err != nil {
 			return nil, "", "", &AppError{400, "Ошибка декодирования изображения"}
 		}
-		return raw, contentType, "", nil
+		shrunk, ct := shrinkRawImage(raw, maxSide, contentType)
+		return shrunk, ct, "", nil
 	}
 
 	// Сырой base64 без data: (длинная строка без схемы URL)
 	if len(img0) > 512 && !strings.HasPrefix(img0, "http://") && !strings.HasPrefix(img0, "https://") && !strings.HasPrefix(img0, "/") {
 		raw, err := base64.StdEncoding.DecodeString(img0)
 		if err == nil && len(raw) > 0 {
-			return raw, "image/jpeg", "", nil
+			shrunk, ct := shrinkRawImage(raw, maxSide, "image/jpeg")
+			return shrunk, ct, "", nil
 		}
 	}
 
@@ -836,7 +859,7 @@ func (s *ModerationAdminService) GetProduct(ctx context.Context, productID int32
 	for idx, img := range item.Images {
 		trimmed := strings.TrimSpace(img)
 		if len(trimmed) > 512 || strings.HasPrefix(trimmed, "data:") {
-			trimmed = fmt.Sprintf("/admin/moderation/products/%d/thumb?idx=%d", item.ID, idx)
+			trimmed = fmt.Sprintf("/admin/moderation/products/%d/thumb?idx=%d&full=1", item.ID, idx)
 		}
 		if trimmed != "" {
 			safeImages = append(safeImages, trimmed)

@@ -46,7 +46,8 @@ func RegisterModerationRoutes(app fiber.Router, moderation *service.ModerationAd
 				idx = parsed
 			}
 		}
-		raw, ct, redirectURL, err := moderation.GetProductThumb(c.UserContext(), int32(id), idx)
+		full := c.Query("full") == "1" || c.Query("full") == "true"
+		raw, ct, redirectURL, err := moderation.GetProductThumb(c.UserContext(), int32(id), idx, full)
 		if err != nil {
 			return writeAppError(c, err)
 		}
