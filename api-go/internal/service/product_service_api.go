@@ -588,6 +588,9 @@ func (s *ProductService) GetProductCard(ctx context.Context, productID int32, vi
 	if err != nil {
 		return nil, err
 	}
+	if viewer == nil {
+		seller["phoneNumber"] = ""
+	}
 	hasPromo := card.PromotionLevel > 0
 	return map[string]any{
 		"id": card.ID, "name": card.Name, "description": card.Description, "price": card.Price, "quantity": card.Quantity,

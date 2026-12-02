@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -598,4 +600,69 @@ func (r *SupportPG) CreateTicketForUserByAdmin(ctx context.Context, userID, admi
 	}
 	return r.GetTicketFull(ctx, id)
 }
+
+func (r *SupportPG) FindGuestUserIDByToken(ctx context.Context, token string) (int32, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return 0, ErrSupportTicketNotFound
+	}
+	email := "guest_" + token + "@guest.local"
+	var id int32
+	err := r.pool.QueryRow(ctx, `SELECT id FROM "User" WHERE email = $1 LIMIT 1`, email).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrSupportTicketNotFound
+	}
+	return id, err
+}
+
+func (r *SupportPG) FindOrCreateGuestUser(ctx context.Context, token, displayName string) (int32, string, error) {
+	token = strings.TrimSpace(token)
+	if token != "" {
+		if uid, err := r.FindGuestUserIDByToken(ctx, token); err == nil {
+			return uid, token, nil
+		}
+	}
+
+	newToken := uuid.NewString()
+	email := "guest_" + newToken + "@guest.local"
+	phone := "GUEST_" + newToken
+	fullName := strings.TrimSpace(displayName)
+	if fullName == "" {
+		fullName = "Гость"
+	} else if !strings.HasPrefix(strings.ToLower(fullName), "гость") {
+		fullName = "Гость: " + fullName
+	}
+
+	var roleID *int32
+	var rid int32
+	if err := r.pool.QueryRow(ctx, `SELECT id FROM "Role" WHERE name = 'USER' LIMIT 1`).Scan(&rid); err == nil {
+		roleID = &rid
+	}
+
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	var uid int32
+	for attempt := 0; attempt < 50; attempt++ {
+		candidate := int32(1_000_000 + rng.Intn(8_999_999))
+		var exists int
+		err := r.pool.QueryRow(ctx, `SELECT 1 FROM "User" WHERE id = $1`, candidate).Scan(&exists)
+		if errors.Is(err, pgx.ErrNoRows) {
+			uid = candidate
+			break
+		}
+	}
+	if uid == 0 {
+		return 0, "", errors.New("не удалось сгенерировать id гостя")
+	}
+
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO "User" (id, "fullName", email, "phoneNumber", password, "roleId", "createdAt", "updatedAt")
+		VALUES ($1, $2, $3, $4, '', $5, NOW(), NOW())`,
+		uid, fullName, email, phone, roleID,
+	)
+	if err != nil {
+		return 0, "", err
+	}
+	return uid, newToken, nil
+}
+
 

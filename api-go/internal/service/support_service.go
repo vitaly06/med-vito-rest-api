@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -326,4 +327,104 @@ func (s *SupportService) StartAdminTicket(ctx context.Context, adminID, targetUs
 
 	return ticket, nil
 }
+
+func (s *SupportService) CreateGuestTicket(ctx context.Context, guestToken, name, contact, message string) (string, *TicketWithMessages, error) {
+	msgTrim := strings.TrimSpace(message)
+	if msgTrim == "" {
+		return "", nil, &AppError{400, "Напишите сообщение"}
+	}
+	contactTrim := strings.TrimSpace(contact)
+	nameTrim := strings.TrimSpace(name)
+
+	displayName := nameTrim
+	if displayName == "" && contactTrim != "" {
+		displayName = contactTrim
+	} else if displayName != "" && contactTrim != "" {
+		displayName = fmt.Sprintf("%s (%s)", displayName, contactTrim)
+	}
+
+	uid, token, err := s.repo.FindOrCreateGuestUser(ctx, guestToken, displayName)
+	if err != nil {
+		return "", nil, err
+	}
+
+	subject := "Обращение гостя"
+	if contactTrim != "" {
+		subject = "Обращение гостя: " + contactTrim
+	}
+	body := msgTrim
+	if contactTrim != "" && guestToken == "" {
+		body = fmt.Sprintf("Контакт для связи: %s\n\n%s", contactTrim, msgTrim)
+	}
+
+	existingID, err := s.repo.FindActiveTicketByUser(ctx, uid)
+	if err != nil {
+		return "", nil, err
+	}
+	var ticketID int32
+	if existingID > 0 {
+		if _, err := s.SendMessage(ctx, existingID, uid, msgTrim, false); err != nil {
+			return "", nil, err
+		}
+		ticketID = existingID
+	} else {
+		created, err := s.CreateTicket(ctx, uid, "OTHER", subject, body, "")
+		if err != nil {
+			return "", nil, err
+		}
+		ticketID = created.ID
+	}
+
+	twm, err := s.GetTicket(ctx, ticketID, uid, false)
+	if err != nil {
+		return "", nil, err
+	}
+	return token, twm, nil
+}
+
+func (s *SupportService) GetGuestTicket(ctx context.Context, guestToken string) (*TicketWithMessages, error) {
+	uid, err := s.repo.FindGuestUserIDByToken(ctx, guestToken)
+	if err != nil {
+		if errors.Is(err, repository.ErrSupportTicketNotFound) {
+			return nil, &AppError{404, "Обращение не найдено"}
+		}
+		return nil, err
+	}
+	tid, err := s.repo.FindActiveTicketByUser(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	if tid == 0 {
+		return nil, &AppError{404, "Обращение не найдено"}
+	}
+	return s.GetTicket(ctx, tid, uid, false)
+}
+
+func (s *SupportService) SendGuestMessage(ctx context.Context, guestToken, text string) (*repository.SupportMessageOut, error) {
+	uid, err := s.repo.FindGuestUserIDByToken(ctx, guestToken)
+	if err != nil {
+		if errors.Is(err, repository.ErrSupportTicketNotFound) {
+			return nil, &AppError{404, "Обращение не найдено"}
+		}
+		return nil, err
+	}
+	tid, err := s.repo.FindActiveTicketByUser(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	if tid == 0 {
+		created, err := s.CreateTicket(ctx, uid, "OTHER", "Обращение гостя", text, "")
+		if err != nil {
+			return nil, err
+		}
+		twm, err := s.GetTicket(ctx, created.ID, uid, false)
+		if err != nil || len(twm.Messages) == 0 {
+			return nil, err
+		}
+		last := twm.Messages[len(twm.Messages)-1]
+		return &last, nil
+	}
+	return s.SendMessage(ctx, tid, uid, text, false)
+}
+
 

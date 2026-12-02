@@ -28,7 +28,9 @@ func RegisterUserRoutes(app fiber.Router, u *service.UserService, auth *service.
 		return c.JSON(out)
 	})
 
-	g.Get("/info/:id", func(c *fiber.Ctx) error {
+	opt := authmw.OptionalSession(auth)
+
+	g.Get("/info/:id", opt, func(c *fiber.Ctx) error {
 		id, err := strconv.ParseInt(c.Params("id"), 10, 32)
 		if err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Некорректный id"})
@@ -36,6 +38,9 @@ func RegisterUserRoutes(app fiber.Router, u *service.UserService, auth *service.
 		out, err := u.GetUserInfo(c.UserContext(), int32(id))
 		if err != nil {
 			return writeAppError(c, err)
+		}
+		if authmw.UserFromLocals(c) == nil {
+			out["phoneNumber"] = ""
 		}
 		return c.JSON(out)
 	})

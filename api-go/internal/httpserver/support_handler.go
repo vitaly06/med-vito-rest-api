@@ -51,6 +51,52 @@ func RegisterSupportRoutes(app fiber.Router, sup *service.SupportService, auth *
 	g := app.Group("/support")
 	sess := authmw.RequireSession(auth)
 
+	// Публичные маршруты для неавторизованных пользователей (гостевой чат поддержки)
+	g.Post("/guest/tickets", func(c *fiber.Ctx) error {
+		var body struct {
+			GuestToken string `json:"guestToken"`
+			Name       string `json:"name"`
+			Contact    string `json:"contact"`
+			Message    string `json:"message"`
+		}
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Некорректное тело"})
+		}
+		token, ticket, err := sup.CreateGuestTicket(c.UserContext(), body.GuestToken, body.Name, body.Contact, body.Message)
+		if err != nil {
+			return writeAppError(c, err)
+		}
+		if ticket != nil {
+			NotifySupportNewTicket(&ticket.SupportTicketFull)
+		}
+		return c.Status(fiber.StatusCreated).JSON(fiber.Map{
+			"guestToken": token,
+			"ticket":     ticket,
+		})
+	})
+
+	g.Get("/guest/tickets/:token", func(c *fiber.Ctx) error {
+		out, err := sup.GetGuestTicket(c.UserContext(), c.Params("token"))
+		if err != nil {
+			return writeAppError(c, err)
+		}
+		return c.JSON(out)
+	})
+
+	g.Post("/guest/tickets/:token/messages", func(c *fiber.Ctx) error {
+		var body struct {
+			Text string `json:"text"`
+		}
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Некорректное тело"})
+		}
+		out, err := sup.SendGuestMessage(c.UserContext(), c.Params("token"), body.Text)
+		if err != nil {
+			return writeAppError(c, err)
+		}
+		return c.Status(fiber.StatusCreated).JSON(out)
+	})
+
 	g.Post("/tickets", sess, func(c *fiber.Ctx) error {
 		var body struct {
 			Theme     string  `json:"theme"`
