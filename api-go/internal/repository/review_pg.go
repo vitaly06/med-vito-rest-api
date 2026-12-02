@@ -71,12 +71,14 @@ func (r *ReviewPG) HasDealOrReservation(ctx context.Context, authorID, sellerID 
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	// Также разрешаем оставить отзыв, если покупатель и продавец общались в чате
+	// Также разрешаем оставить отзыв, если покупатель и продавец реально пообщались в чате (оба отправили хотя бы 1 сообщение)
 	err = r.pool.QueryRow(ctx, `
 		SELECT 1
 		FROM "Chat" c
-		JOIN "Message" m ON m."chatId" = c.id
-		WHERE ((c."buyerId" = $1 AND c."sellerId" = $2) OR (c."buyerId" = $2 AND c."sellerId" = $1))
+		WHERE COALESCE(c."isModerationChat", false) = false
+		  AND ((c."buyerId" = $1 AND c."sellerId" = $2) OR (c."buyerId" = $2 AND c."sellerId" = $1))
+		  AND EXISTS (SELECT 1 FROM "Message" m1 WHERE m1."chatId" = c.id AND m1."senderId" = $1)
+		  AND EXISTS (SELECT 1 FROM "Message" m2 WHERE m2."chatId" = c.id AND m2."senderId" = $2)
 		LIMIT 1`, authorID, sellerID).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

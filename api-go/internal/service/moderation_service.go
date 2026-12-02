@@ -894,10 +894,14 @@ func (s *ModerationAdminService) GetProduct(ctx context.Context, productID int32
 }
 
 func (s *ModerationAdminService) AddAppeal(ctx context.Context, userID, productID int32, reason string) error {
-	if strings.TrimSpace(reason) == "" {
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
 		return &AppError{400, "Причина апелляции обязательна"}
 	}
-	if err := s.repo.CreateAppeal(ctx, productID, userID, reason); err != nil {
+	if len([]rune(trimmed)) > 1000 {
+		return &AppError{400, "Причина апелляции не должна превышать 1000 символов"}
+	}
+	if err := s.repo.CreateAppeal(ctx, productID, userID, trimmed); err != nil {
 		return err
 	}
 	payload, _ := json.Marshal(map[string]any{"reason": reason})

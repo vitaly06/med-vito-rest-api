@@ -405,14 +405,11 @@ func (r *BannerPG) FindRecentView(ctx context.Context, bannerID int32, since tim
 	args := []any{bannerID, since}
 	q.WriteString(`SELECT id, "bannerId", "userId", "ipAddress", "viewedAt" FROM "BannerView" WHERE "bannerId" = $1 AND "viewedAt" >= $2`)
 	n := 3
-	if userID != nil && strings.TrimSpace(ip) != "" {
-		q.WriteString(fmt.Sprintf(` AND ("userId" = $%d OR "ipAddress" = $%d)`, n, n+1))
-		args = append(args, *userID, strings.TrimSpace(ip))
-	} else if userID != nil {
+	if userID != nil {
 		q.WriteString(fmt.Sprintf(` AND "userId" = $%d`, n))
 		args = append(args, *userID)
 	} else if strings.TrimSpace(ip) != "" {
-		q.WriteString(fmt.Sprintf(` AND "ipAddress" = $%d`, n))
+		q.WriteString(fmt.Sprintf(` AND "userId" IS NULL AND "ipAddress" = $%d`, n))
 		args = append(args, strings.TrimSpace(ip))
 	}
 	q.WriteString(` ORDER BY "viewedAt" DESC LIMIT 1`)

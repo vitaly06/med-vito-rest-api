@@ -294,6 +294,9 @@ func (s *UserService) GetPhoneNumber(ctx context.Context, sellerID, viewerID int
 func (s *UserService) UpdateSettingsMultipart(ctx context.Context, userID int32, fullName, phone, email, isAnswersRaw, isHidePhoneRaw, profileType string, photoName, photoCT string, photoBody []byte) (fiberMap, error) {
 	patch := repository.UserSettingsPatch{}
 	if fullName != "" {
+		if len([]rune(strings.TrimSpace(fullName))) > 100 {
+			return nil, &AppError{400, "Имя не должно превышать 100 символов"}
+		}
 		patch.FullName = &fullName
 	}
 	if phone != "" {

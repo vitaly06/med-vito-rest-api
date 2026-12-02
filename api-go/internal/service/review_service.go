@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"med-vito/api-go/internal/config"
 	mailpkg "med-vito/api-go/internal/pkg/mail"
@@ -72,6 +73,9 @@ func (s *ReviewService) SendReview(ctx context.Context, authorID int32, reviewed
 	if !isAllowedReviewRating(rating) {
 		return nil, &AppError{400, "Рейтинг должен быть одним из: 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5"}
 	}
+	if text != nil && utf8.RuneCountInString(strings.TrimSpace(*text)) > 2000 {
+		return nil, &AppError{400, "Текст отзыва не должен превышать 2000 символов"}
+	}
 	ok, err := s.repo.UserExists(ctx, reviewedUserID)
 	if err != nil {
 		return nil, err
@@ -108,6 +112,9 @@ func (s *ReviewService) UpdateReview(ctx context.Context, callerID int32, review
 	}
 	if !isAllowedReviewRating(rating) {
 		return nil, &AppError{400, "Рейтинг должен быть одним из: 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5"}
+	}
+	if text != nil && utf8.RuneCountInString(strings.TrimSpace(*text)) > 2000 {
+		return nil, &AppError{400, "Текст отзыва не должен превышать 2000 символов"}
 	}
 	rev, err := s.repo.GetReviewByID(ctx, reviewID)
 	if errors.Is(err, repository.ErrNotFound) {

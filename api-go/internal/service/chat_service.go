@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"med-vito/api-go/internal/config"
 	"med-vito/api-go/internal/pkg/mail"
@@ -329,6 +330,13 @@ func (s *ChatService) SendMessage(ctx context.Context, chatID, senderID int32, c
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil, &AppError{400, "Пустое сообщение"}
+	}
+	if strings.HasPrefix(content, "data:image/") {
+		if len(content) > 10*1024*1024 {
+			return nil, &AppError{400, "Изображение не должно превышать 10 МБ"}
+		}
+	} else if utf8.RuneCountInString(content) > 2000 {
+		return nil, &AppError{400, "Сообщение не должно превышать 2000 символов"}
 	}
 	msgID, senderName, createdAt, _, _, err := s.repo.InsertChatMessage(ctx, chatID, senderID, content)
 	if errors.Is(err, repository.ErrNotFound) {

@@ -145,7 +145,15 @@ func RegisterBannerRoutes(app fiber.Router, ban *service.BannerService, auth *se
 			x := u.ID
 			uid = &x
 		}
-		ip := c.IP()
+		ip := strings.TrimSpace(c.Get("X-Real-IP"))
+		if ip == "" {
+			if fwd := strings.TrimSpace(c.Get("X-Forwarded-For")); fwd != "" {
+				ip = strings.TrimSpace(strings.Split(fwd, ",")[0])
+			}
+		}
+		if ip == "" {
+			ip = c.IP()
+		}
 		out, err := ban.RegisterView(c.UserContext(), int32(bid), uid, ip)
 		if err != nil {
 			return writeAppError(c, err)

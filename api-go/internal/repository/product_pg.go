@@ -198,12 +198,7 @@ func (r *ProductPG) CreateProductTx(ctx context.Context, productID, userID int32
 			return err
 		}
 	}
-	if usedAds < freeLimit {
-		_, err = tx.Exec(ctx, `UPDATE "User" SET "usedFreeAds" = "usedFreeAds" + 1, "updatedAt" = NOW() WHERE id = $1`, userID)
-		if err != nil {
-			return err
-		}
-	}
+	freeSlotCharged := usedAds >= freeLimit
 
 	var typeVal any
 	if typeID != nil {
@@ -215,9 +210,9 @@ func (r *ProductPG) CreateProductTx(ctx context.Context, productID, userID int32
 	hasPaidExtraPhotos := len(images) > 8
 	hasPaidExtraDesc := len([]rune(description)) > 2000
 	_, err = tx.Exec(ctx, `
-		INSERT INTO "Product" (id, name, price, quantity, state, description, address, "videoUrl", images, "isHide", "moderateState", "categoryId", "subCategoryId", "typeId", "userId", "hasPaidExtraPhotos", "hasPaidExtraDesc", "createdAt", "updatedAt", "expiresAt")
-		VALUES ($1,$2,$3,$4,$5::"ProductState",$6,$7,$8,$9::text[], false, 'MODERATE'::"ProductModerate",$10,$11,$12,$13,$14,$15,NOW(),NOW(), NOW() + INTERVAL '30 days')`,
-		productID, name, price, quantity, state, descPtr, address, video, images, categoryID, subCategoryID, typeVal, userID, hasPaidExtraPhotos, hasPaidExtraDesc)
+		INSERT INTO "Product" (id, name, price, quantity, state, description, address, "videoUrl", images, "isHide", "moderateState", "categoryId", "subCategoryId", "typeId", "userId", "hasPaidExtraPhotos", "hasPaidExtraDesc", "freeSlotCharged", "createdAt", "updatedAt", "expiresAt")
+		VALUES ($1,$2,$3,$4,$5::"ProductState",$6,$7,$8,$9::text[], false, 'MODERATE'::"ProductModerate",$10,$11,$12,$13,$14,$15,$16,NOW(),NOW(), NOW() + INTERVAL '30 days')`,
+		productID, name, price, quantity, state, descPtr, address, video, images, categoryID, subCategoryID, typeVal, userID, hasPaidExtraPhotos, hasPaidExtraDesc, freeSlotCharged)
 	if err != nil {
 		return err
 	}
@@ -338,16 +333,10 @@ func (r *ProductPG) PublishDraftTx(ctx context.Context, productID, userID int32)
 			return err
 		}
 	}
-	if usedAds < freeLimit {
-		_, err = tx.Exec(ctx, `UPDATE "User" SET "usedFreeAds" = "usedFreeAds" + 1, "updatedAt" = NOW() WHERE id = $1`, userID)
-		if err != nil {
-			return err
-		}
-	}
-
+	freeSlotCharged := usedAds >= freeLimit
 	hasPaidExtraPhotos := len(draftImgs) > 8
 	hasPaidExtraDesc := len([]rune(draftDescStr)) > 2000
-	_, err = tx.Exec(ctx, `UPDATE "Product" SET "moderateState" = 'MODERATE'::"ProductModerate", "isHide" = false, "hasPaidExtraPhotos" = $2, "hasPaidExtraDesc" = $3, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`, productID, hasPaidExtraPhotos, hasPaidExtraDesc)
+	_, err = tx.Exec(ctx, `UPDATE "Product" SET "moderateState" = 'MODERATE'::"ProductModerate", "isHide" = false, "hasPaidExtraPhotos" = $2, "hasPaidExtraDesc" = $3, "freeSlotCharged" = $4, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`, productID, hasPaidExtraPhotos, hasPaidExtraDesc, freeSlotCharged)
 	if err != nil {
 		return err
 	}
@@ -1075,18 +1064,67 @@ func (r *ProductPG) ToggleProductHide(ctx context.Context, productID int32) (boo
 }
 
 func (r *ProductPG) SetModerationState(ctx context.Context, productID int32, state string, reason *string) error {
-	var q string
-	var args []any
 	if state == "APPROVED" {
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var ownerID int32
+		var freeSlotCharged bool
+		err = tx.QueryRow(ctx, `
+			SELECT "userId", COALESCE("freeSlotCharged", false)
+			FROM "Product" WHERE id = $1 FOR UPDATE`, productID,
+		).Scan(&ownerID, &freeSlotCharged)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
 		// При одобрении товара срок размещения (30 дней) отсчитывается с момента одобрения, и товар сразу публикуется (isHide = false)
+		var q string
+		var args []any
 		if reason != nil {
-			q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = $3, "isHide" = false, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`
+			q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = $3, "isHide" = false, "freeSlotCharged" = true, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`
 			args = []any{productID, state, *reason}
 		} else {
-			q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = NULL, "isHide" = false, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`
+			q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = NULL, "isHide" = false, "freeSlotCharged" = true, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`
 			args = []any{productID, state}
 		}
-	} else if reason != nil {
+		if _, err := tx.Exec(ctx, q, args...); err != nil {
+			return err
+		}
+
+		// Списываем 1 бесплатный слот только при первом успешном прохождении модерации
+		if !freeSlotCharged {
+			var usedAds int32
+			var lastReset time.Time
+			if err := tx.QueryRow(ctx, `SELECT "usedFreeAds", "lastAdLimitReset" FROM "User" WHERE id = $1 FOR UPDATE`, ownerID).Scan(&usedAds, &lastReset); err == nil {
+				now := time.Now().UTC()
+				lr := lastReset.UTC()
+				if now.Month() != lr.Month() || now.Year() != lr.Year() {
+					usedAds = 0
+					if _, err := tx.Exec(ctx, `UPDATE "User" SET "usedFreeAds" = 0, "lastAdLimitReset" = $2, "updatedAt" = NOW() WHERE id = $1`, ownerID, now); err != nil {
+						return err
+					}
+				}
+				if usedAds < FreeAdsMonthlyLimit {
+					if _, err := tx.Exec(ctx, `UPDATE "User" SET "usedFreeAds" = "usedFreeAds" + 1, "updatedAt" = NOW() WHERE id = $1`, ownerID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		return tx.Commit(ctx)
+	}
+
+	var q string
+	var args []any
+	if reason != nil {
 		q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = $3, "updatedAt" = NOW() WHERE id = $1`
 		args = []any{productID, state, *reason}
 	} else {

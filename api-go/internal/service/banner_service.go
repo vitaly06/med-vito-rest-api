@@ -207,7 +207,7 @@ func (s *BannerService) RegisterView(ctx context.Context, bannerID int32, userID
 	} else if err != nil {
 		return nil, err
 	}
-	since := time.Now().Add(-24 * time.Hour)
+	since := time.Now().Add(-5 * time.Minute)
 	existing, err := s.repo.FindRecentView(ctx, bannerID, since, userID, ip)
 	if err != nil {
 		return nil, err

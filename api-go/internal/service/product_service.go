@@ -273,6 +273,9 @@ func (s *ProductService) CreateProduct(ctx context.Context, userID int32, name, 
 	if strings.TrimSpace(address) == "" {
 		return nil, &AppError{400, "Адрес обязателен для заполнения"}
 	}
+	if len([]rune(strings.TrimSpace(address))) > 300 {
+		return nil, &AppError{400, "Адрес не должен превышать 300 символов"}
+	}
 	if strings.TrimSpace(name) == "" {
 		return nil, &AppError{400, "Название обязательно"}
 	}
@@ -585,8 +588,8 @@ func (s *ProductService) notifyAdListingBilling(ctx context.Context, userID int3
 		text = fmt.Sprintf("Списано %d ₽ за размещение объявления (сначала бонусы, затем баланс). Бесплатный лимит (%d шт./мес.).", cost, total)
 	} else if remaining == 0 && beforeRemaining == 1 {
 		text = fmt.Sprintf("Использовано последнее бесплатное объявление в этом месяце (%d из %d). Следующие размещения — %d ₽.", total, total, repository.AdListingCost)
-	} else if beforeRemaining > remaining {
-		text = fmt.Sprintf("Размещено бесплатное объявление. Осталось %d из %d бесплатных в этом месяце.", remaining, total)
+	} else if beforeRemaining > 0 {
+		text = fmt.Sprintf("Объявление отправлено на модерацию. Бесплатный слот (%d из %d доступно) спишется только после одобрения.", beforeRemaining, total)
 	} else {
 		return
 	}
