@@ -22,16 +22,26 @@ func NewBannerPG(pool *pgxpool.Pool) *BannerPG {
 }
 
 // BannerRow — строка "Banner".
+type BannerAuthor struct {
+	ID          int32   `json:"id"`
+	FullName    string  `json:"fullName"`
+	Email       string  `json:"email,omitempty"`
+	PhoneNumber *string `json:"phoneNumber,omitempty"`
+	Photo       *string `json:"photo,omitempty"`
+}
+
 type BannerRow struct {
-	ID             int32     `json:"id"`
-	Name           string    `json:"name"`
-	PhotoURL       string    `json:"photoUrl"`
-	Place          string    `json:"place"`
-	ModerateState  string    `json:"moderateState,omitempty"`
-	NavigateToURL  string    `json:"navigateToUrl"`
-	UserID         int32     `json:"userId"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	ID            int32         `json:"id"`
+	Name          string        `json:"name"`
+	PhotoURL      string        `json:"photoUrl"`
+	Place         string        `json:"place"`
+	ModerateState string        `json:"moderateState,omitempty"`
+	NavigateToURL string        `json:"navigateToUrl"`
+	UserID        int32         `json:"userId"`
+	ExpiresAt     *time.Time    `json:"expiresAt,omitempty"`
+	CreatedAt     time.Time     `json:"createdAt"`
+	UpdatedAt     time.Time     `json:"updatedAt"`
+	User          *BannerAuthor `json:"user,omitempty"`
 }
 
 func (r *BannerPG) Insert(ctx context.Context, name, photoURL, place, moderate, navigate string, userID int32) (*BannerRow, error) {
@@ -39,9 +49,9 @@ func (r *BannerPG) Insert(ctx context.Context, name, photoURL, place, moderate, 
 	err := r.pool.QueryRow(ctx, `
 		INSERT INTO "Banner" (name, "photoUrl", place, "moderateState", "navigateToUrl", "userId", "createdAt", "updatedAt")
 		VALUES ($1, $2, $3::"BannerPlace", $4::"BannerModerate", $5, $6, NOW(), NOW())
-		RETURNING id, name, "photoUrl", place::text, "moderateState"::text, "navigateToUrl", "userId", "createdAt", "updatedAt"`,
+		RETURNING id, name, "photoUrl", place::text, "moderateState"::text, "navigateToUrl", "userId", "expiresAt", "createdAt", "updatedAt"`,
 		name, photoURL, place, moderate, navigate, userID,
-	).Scan(&b.ID, &b.Name, &b.PhotoURL, &b.Place, &b.ModerateState, &b.NavigateToURL, &b.UserID, &b.CreatedAt, &b.UpdatedAt)
+	).Scan(&b.ID, &b.Name, &b.PhotoURL, &b.Place, &b.ModerateState, &b.NavigateToURL, &b.UserID, &b.ExpiresAt, &b.CreatedAt, &b.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -49,15 +59,19 @@ func (r *BannerPG) Insert(ctx context.Context, name, photoURL, place, moderate, 
 }
 
 func (r *BannerPG) FindAllApproved(ctx context.Context) ([]BannerRow, error) {
-	return r.queryBanners(ctx, `WHERE "moderateState" = 'APPROVED'::"BannerModerate" ORDER BY "createdAt" DESC`, nil)
+	return r.queryBanners(ctx, `WHERE b."moderateState" = 'APPROVED'::"BannerModerate" AND (b."expiresAt" IS NULL OR b."expiresAt" > NOW()) ORDER BY b."createdAt" DESC`, nil)
 }
 
 func (r *BannerPG) FindByPlaceApproved(ctx context.Context, place string) ([]BannerRow, error) {
-	return r.queryBanners(ctx, `WHERE place = $1::"BannerPlace" AND "moderateState" = 'APPROVED'::"BannerModerate" ORDER BY "createdAt" DESC`, []any{place})
+	return r.queryBanners(ctx, `WHERE b.place = $1::"BannerPlace" AND b."moderateState" = 'APPROVED'::"BannerModerate" AND (b."expiresAt" IS NULL OR b."expiresAt" > NOW()) ORDER BY b."createdAt" DESC`, []any{place})
 }
 
 func (r *BannerPG) queryBanners(ctx context.Context, where string, args []any) ([]BannerRow, error) {
-	q := `SELECT id, name, "photoUrl", place::text, "moderateState"::text, "navigateToUrl", "userId", "createdAt", "updatedAt" FROM "Banner" ` + where
+	q := `
+		SELECT b.id, b.name, b."photoUrl", b.place::text, b."moderateState"::text, b."navigateToUrl", b."userId", b."expiresAt", b."createdAt", b."updatedAt",
+			u.id, COALESCE(u."fullName", ''), COALESCE(u.email, ''), u."phoneNumber", u.photo
+		FROM "Banner" b
+		LEFT JOIN "User" u ON u.id = b."userId" ` + where
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -70,8 +84,23 @@ func scanBannerRows(rows pgx.Rows) ([]BannerRow, error) {
 	out := make([]BannerRow, 0)
 	for rows.Next() {
 		var b BannerRow
-		if err := rows.Scan(&b.ID, &b.Name, &b.PhotoURL, &b.Place, &b.ModerateState, &b.NavigateToURL, &b.UserID, &b.CreatedAt, &b.UpdatedAt); err != nil {
+		var uID *int32
+		var uName, uEmail string
+		var uPhone, uPhoto *string
+		if err := rows.Scan(
+			&b.ID, &b.Name, &b.PhotoURL, &b.Place, &b.ModerateState, &b.NavigateToURL, &b.UserID, &b.ExpiresAt, &b.CreatedAt, &b.UpdatedAt,
+			&uID, &uName, &uEmail, &uPhone, &uPhoto,
+		); err != nil {
 			return nil, err
+		}
+		if uID != nil {
+			b.User = &BannerAuthor{
+				ID:          *uID,
+				FullName:    uName,
+				Email:       uEmail,
+				PhoneNumber: uPhone,
+				Photo:       uPhoto,
+			}
 		}
 		out = append(out, b)
 	}
@@ -83,9 +112,12 @@ func (r *BannerPG) FindRandomApproved(ctx context.Context, limit int) ([]BannerR
 		limit = 5
 	}
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, name, "photoUrl", place::text, "moderateState"::text, "navigateToUrl", "userId", "createdAt", "updatedAt"
-		FROM "Banner"
-		WHERE "moderateState" = 'APPROVED'::"BannerModerate"
+		SELECT b.id, b.name, b."photoUrl", b.place::text, b."moderateState"::text, b."navigateToUrl", b."userId", b."expiresAt", b."createdAt", b."updatedAt",
+			u.id, COALESCE(u."fullName", ''), COALESCE(u.email, ''), u."phoneNumber", u.photo
+		FROM "Banner" b
+		LEFT JOIN "User" u ON u.id = b."userId"
+		WHERE b."moderateState" = 'APPROVED'::"BannerModerate"
+		  AND (b."expiresAt" IS NULL OR b."expiresAt" > NOW())
 		ORDER BY RANDOM()
 		LIMIT $1`, limit)
 	if err != nil {
@@ -97,12 +129,30 @@ func (r *BannerPG) FindRandomApproved(ctx context.Context, limit int) ([]BannerR
 
 func (r *BannerPG) GetByID(ctx context.Context, id int32) (*BannerRow, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, name, "photoUrl", place::text, "moderateState"::text, "navigateToUrl", "userId", "createdAt", "updatedAt"
-		FROM "Banner" WHERE id = $1`, id)
+		SELECT b.id, b.name, b."photoUrl", b.place::text, b."moderateState"::text, b."navigateToUrl", b."userId", b."expiresAt", b."createdAt", b."updatedAt",
+			u.id, COALESCE(u."fullName", ''), COALESCE(u.email, ''), u."phoneNumber", u.photo
+		FROM "Banner" b
+		LEFT JOIN "User" u ON u.id = b."userId"
+		WHERE b.id = $1`, id)
 	var b BannerRow
-	err := row.Scan(&b.ID, &b.Name, &b.PhotoURL, &b.Place, &b.ModerateState, &b.NavigateToURL, &b.UserID, &b.CreatedAt, &b.UpdatedAt)
+	var uID *int32
+	var uName, uEmail string
+	var uPhone, uPhoto *string
+	err := row.Scan(
+		&b.ID, &b.Name, &b.PhotoURL, &b.Place, &b.ModerateState, &b.NavigateToURL, &b.UserID, &b.ExpiresAt, &b.CreatedAt, &b.UpdatedAt,
+		&uID, &uName, &uEmail, &uPhone, &uPhoto,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrBannerNotFound
+	}
+	if err == nil && uID != nil {
+		b.User = &BannerAuthor{
+			ID:          *uID,
+			FullName:    uName,
+			Email:       uEmail,
+			PhoneNumber: uPhone,
+			Photo:       uPhoto,
+		}
 	}
 	return &b, err
 }
@@ -229,7 +279,7 @@ func (r *BannerPG) ApproveAndDeduct(ctx context.Context, id int32, price float64
 
 	// Если баннер уже был оплачен ранее (например, повторная модерация после редактирования) — повторно деньги не списываем
 	if isPaid {
-		if _, err := tx.Exec(ctx, `UPDATE "Banner" SET "moderateState" = 'APPROVED'::"BannerModerate", "updatedAt" = NOW() WHERE id = $1`, id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE "Banner" SET "moderateState" = 'APPROVED'::"BannerModerate", "expiresAt" = COALESCE("expiresAt", NOW() + INTERVAL '30 days'), "updatedAt" = NOW() WHERE id = $1`, id); err != nil {
 			return nil, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -271,7 +321,7 @@ func (r *BannerPG) ApproveAndDeduct(ctx context.Context, id int32, price float64
 		return nil, err
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE "Banner" SET "moderateState" = 'APPROVED'::"BannerModerate", "isPaid" = true, "updatedAt" = NOW() WHERE id = $1`, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE "Banner" SET "moderateState" = 'APPROVED'::"BannerModerate", "isPaid" = true, "expiresAt" = NOW() + INTERVAL '30 days', "updatedAt" = NOW() WHERE id = $1`, id); err != nil {
 		return nil, err
 	}
 
@@ -310,16 +360,18 @@ type BannerModerateRow struct {
 	NavigateToURL string    `json:"navigateToUrl"`
 	CreatedAt     time.Time `json:"createdAt"`
 	User          struct {
-		ID       int32   `json:"id"`
-		FullName string  `json:"fullName"`
-		Photo    *string `json:"photo,omitempty"`
+		ID          int32   `json:"id"`
+		FullName    string  `json:"fullName"`
+		Email       string  `json:"email,omitempty"`
+		PhoneNumber *string `json:"phoneNumber,omitempty"`
+		Photo       *string `json:"photo,omitempty"`
 	} `json:"user"`
 }
 
 func (r *BannerPG) ListModerateQueue(ctx context.Context) ([]BannerModerateRow, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT b.id, b.name, b."photoUrl", b.place::text, b."navigateToUrl", b."createdAt",
-			u.id, u."fullName", u.photo
+			u.id, COALESCE(u."fullName", ''), COALESCE(u.email, ''), u."phoneNumber", u.photo
 		FROM "Banner" b
 		JOIN "User" u ON u.id = b."userId"
 		WHERE b."moderateState" = 'MODERATE'::"BannerModerate"
@@ -332,7 +384,7 @@ func (r *BannerPG) ListModerateQueue(ctx context.Context) ([]BannerModerateRow, 
 	for rows.Next() {
 		var row BannerModerateRow
 		if err := rows.Scan(&row.ID, &row.Name, &row.PhotoURL, &row.Place, &row.NavigateToURL, &row.CreatedAt,
-			&row.User.ID, &row.User.FullName, &row.User.Photo); err != nil {
+			&row.User.ID, &row.User.FullName, &row.User.Email, &row.User.PhoneNumber, &row.User.Photo); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
@@ -341,18 +393,21 @@ func (r *BannerPG) ListModerateQueue(ctx context.Context) ([]BannerModerateRow, 
 }
 
 type BannerHistoryRow struct {
-	ID            int32     `json:"id"`
-	Name          string    `json:"name"`
-	PhotoURL      string    `json:"photoUrl"`
-	Place         string    `json:"place"`
-	NavigateToURL string    `json:"navigateToUrl"`
-	ModerateState string    `json:"moderateState"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID            int32      `json:"id"`
+	Name          string     `json:"name"`
+	PhotoURL      string     `json:"photoUrl"`
+	Place         string     `json:"place"`
+	NavigateToURL string     `json:"navigateToUrl"`
+	ModerateState string     `json:"moderateState"`
+	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
 	User          struct {
-		ID       int32   `json:"id"`
-		FullName string  `json:"fullName"`
-		Photo    *string `json:"photo,omitempty"`
+		ID          int32   `json:"id"`
+		FullName    string  `json:"fullName"`
+		Email       string  `json:"email,omitempty"`
+		PhoneNumber *string `json:"phoneNumber,omitempty"`
+		Photo       *string `json:"photo,omitempty"`
 	} `json:"user"`
 }
 
@@ -365,8 +420,8 @@ func (r *BannerPG) ListHistory(ctx context.Context, status string) ([]BannerHist
 		args = append(args, st)
 	}
 	q := `
-		SELECT b.id, b.name, b."photoUrl", b.place::text, b."navigateToUrl", COALESCE(b."moderateState"::text, 'MODERATE'), b."createdAt", b."updatedAt",
-			u.id, COALESCE(u."fullName", ''), u.photo
+		SELECT b.id, b.name, b."photoUrl", b.place::text, b."navigateToUrl", COALESCE(b."moderateState"::text, 'MODERATE'), b."expiresAt", b."createdAt", b."updatedAt",
+			u.id, COALESCE(u."fullName", ''), COALESCE(u.email, ''), u."phoneNumber", u.photo
 		FROM "Banner" b
 		JOIN "User" u ON u.id = b."userId"
 		` + where + `
@@ -381,8 +436,8 @@ func (r *BannerPG) ListHistory(ctx context.Context, status string) ([]BannerHist
 		var row BannerHistoryRow
 		if err := rows.Scan(
 			&row.ID, &row.Name, &row.PhotoURL, &row.Place, &row.NavigateToURL,
-			&row.ModerateState, &row.CreatedAt, &row.UpdatedAt,
-			&row.User.ID, &row.User.FullName, &row.User.Photo,
+			&row.ModerateState, &row.ExpiresAt, &row.CreatedAt, &row.UpdatedAt,
+			&row.User.ID, &row.User.FullName, &row.User.Email, &row.User.PhoneNumber, &row.User.Photo,
 		); err != nil {
 			return nil, err
 		}
@@ -477,19 +532,21 @@ func (r *BannerPG) ViewsByDay(ctx context.Context, bannerID int32, since time.Ti
 
 // UserBannerStat — баннер пользователя со статистикой и статусом модерации.
 type UserBannerStat struct {
-	ID            int32     `json:"id"`
-	Name          string    `json:"name"`
-	Place         string    `json:"place"`
-	PhotoURL      string    `json:"photoUrl"`
-	NavigateToURL string    `json:"navigateToUrl"`
-	ModerateState string    `json:"moderateState"`
-	TotalViews    int64     `json:"totalViews"`
-	CreatedAt     time.Time `json:"createdAt"`
+	ID            int32      `json:"id"`
+	Name          string     `json:"name"`
+	Place         string     `json:"place"`
+	PhotoURL      string     `json:"photoUrl"`
+	NavigateToURL string     `json:"navigateToUrl"`
+	ModerateState string     `json:"moderateState"`
+	IsPaid        bool       `json:"isPaid"`
+	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+	TotalViews    int64      `json:"totalViews"`
+	CreatedAt     time.Time  `json:"createdAt"`
 }
 
 func (r *BannerPG) UserBannersStats(ctx context.Context, userID int32) ([]UserBannerStat, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT b.id, b.name, b.place::text, b."photoUrl", b."navigateToUrl", COALESCE(b."moderateState"::text, 'MODERATE'), b."createdAt",
+		SELECT b.id, b.name, b.place::text, b."photoUrl", b."navigateToUrl", COALESCE(b."moderateState"::text, 'MODERATE'), COALESCE(b."isPaid", false), b."expiresAt", b."createdAt",
 			(SELECT COUNT(*)::bigint FROM "BannerView" v WHERE v."bannerId" = b.id) AS vc
 		FROM "Banner" b
 		WHERE b."userId" = $1
@@ -501,10 +558,41 @@ func (r *BannerPG) UserBannersStats(ctx context.Context, userID int32) ([]UserBa
 	var out []UserBannerStat
 	for rows.Next() {
 		var s UserBannerStat
-		if err := rows.Scan(&s.ID, &s.Name, &s.Place, &s.PhotoURL, &s.NavigateToURL, &s.ModerateState, &s.CreatedAt, &s.TotalViews); err != nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.Place, &s.PhotoURL, &s.NavigateToURL, &s.ModerateState, &s.IsPaid, &s.ExpiresAt, &s.CreatedAt, &s.TotalViews); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+type ExpiredBannerInfo struct {
+	ID     int32
+	Name   string
+	UserID int32
+}
+
+// ExpireOutdatedBanners переводит просроченные одобренные баннеры в статус DENIDED и сбрасывает isPaid,
+// чтобы при повторном размещении требовалась новая оплата.
+func (r *BannerPG) ExpireOutdatedBanners(ctx context.Context) ([]ExpiredBannerInfo, error) {
+	rows, err := r.pool.Query(ctx, `
+		UPDATE "Banner"
+		SET "moderateState" = 'DENIDED'::"BannerModerate", "isPaid" = false, "updatedAt" = NOW()
+		WHERE "moderateState" = 'APPROVED'::"BannerModerate"
+		  AND "expiresAt" IS NOT NULL
+		  AND "expiresAt" <= NOW()
+		RETURNING id, name, "userId"`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ExpiredBannerInfo
+	for rows.Next() {
+		var item ExpiredBannerInfo
+		if err := rows.Scan(&item.ID, &item.Name, &item.UserID); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }

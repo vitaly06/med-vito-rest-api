@@ -124,6 +124,8 @@ func main() {
 	addrSvc := service.NewAddressService(cfg.DadataAPIKey)
 	banRepo := repository.NewBannerPG(pool)
 	banSvc := service.NewBannerService(banRepo, s3c, supSvc, cfg)
+	banExpireWorker := service.NewBannerExpireWorker(banRepo, supSvc)
+	banExpireWorker.Start(ctx)
 
 	raw := os.Getenv("CORS_ORIGIN")
 	var origins string

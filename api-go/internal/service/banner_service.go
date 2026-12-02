@@ -15,7 +15,7 @@ import (
 )
 
 var validBannerPlaces = map[string]bool{
-	"PRODUCT_FEED": true, "PROFILE": true, "FAVORITES": true, "CHATS": true,
+	"PRODUCT_FEED": true, "PROFILE": true, "FAVORITES": true, "CHATS": true, "SIDEBAR": true,
 }
 
 var validBannerModerate = map[string]bool{
@@ -280,6 +280,8 @@ func (s *BannerService) ModerateBanner(ctx context.Context, id int32, status str
 			price = 1200
 		case "FAVORITES":
 			price = 1000
+		case "SIDEBAR":
+			price = 600
 		default:
 			price = 500
 		}
