@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -53,9 +54,18 @@ func RegisterBannerRoutes(app fiber.Router, ban *service.BannerService, auth *se
 		place := firstFormValue(form.Value, "place")
 		nav := firstFormValue(form.Value, "navigateToUrl")
 		name := firstFormValue(form.Value, "name")
+		var daysPtr *int32
+		if rawDays := firstFormValue(form.Value, "days"); rawDays != "" {
+			parsed, err := strconv.Atoi(rawDays)
+			if err != nil {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Некорректное количество дней"})
+			}
+			d := int32(parsed)
+			daysPtr = &d
+		}
 		me := authmw.UserFromLocals(c)
 		isAdmin := rbac.HasMinRole(me.RoleName, 90)
-		out, err := ban.Create(c.UserContext(), me.ID, isAdmin, up, place, nav, name)
+		out, err := ban.Create(c.UserContext(), me.ID, isAdmin, up, place, nav, name, daysPtr)
 		if err != nil {
 			return writeAppError(c, err)
 		}

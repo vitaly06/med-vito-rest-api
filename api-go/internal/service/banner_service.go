@@ -40,7 +40,7 @@ func (s *BannerService) sendMail(to, subject, html string) {
 	_ = mailpkg.SendHTMLSmart(s.cfg.SMTPHost, s.cfg.SMTPPort, s.cfg.SMTPUser, s.cfg.SMTPPassword, s.cfg.SMTPFrom, to, subject, html, s.cfg.SMTPSecure, s.cfg.SMTPTLSInsecure)
 }
 
-func (s *BannerService) Create(ctx context.Context, userID int32, isAdmin bool, file UploadedFile, place, navigateToURL, name string) (*repository.BannerRow, error) {
+func (s *BannerService) Create(ctx context.Context, userID int32, isAdmin bool, file UploadedFile, place, navigateToURL, name string, days *int32) (*repository.BannerRow, error) {
 	if s.s3 == nil {
 		return nil, &AppError{500, "S3 не настроен"}
 	}
@@ -59,6 +59,13 @@ func (s *BannerService) Create(ctx context.Context, userID int32, isAdmin bool, 
 	if len(file.Body) == 0 {
 		return nil, &AppError{400, "Изображение баннера обязательно"}
 	}
+	if days != nil && *days <= 0 {
+		return nil, &AppError{400, "Количество дней должно быть больше 0"}
+	}
+	if !isAdmin && days == nil {
+		def := int32(30)
+		days = &def
+	}
 	state := "MODERATE"
 	if isAdmin {
 		state = "APPROVED"
@@ -67,7 +74,7 @@ func (s *BannerService) Create(ctx context.Context, userID int32, isAdmin bool, 
 	if err != nil {
 		return nil, &AppError{400, "Ошибка загрузки в S3: " + err.Error()}
 	}
-	row, err := s.repo.Insert(ctx, name, url, place, state, navigateToURL, userID)
+	row, err := s.repo.Insert(ctx, name, url, place, state, navigateToURL, userID, days)
 	if err != nil {
 		return nil, err
 	}

@@ -38,20 +38,21 @@ type BannerRow struct {
 	ModerateState string        `json:"moderateState,omitempty"`
 	NavigateToURL string        `json:"navigateToUrl"`
 	UserID        int32         `json:"userId"`
+	Days          *int32        `json:"days,omitempty"`
 	ExpiresAt     *time.Time    `json:"expiresAt,omitempty"`
 	CreatedAt     time.Time     `json:"createdAt"`
 	UpdatedAt     time.Time     `json:"updatedAt"`
 	User          *BannerAuthor `json:"user,omitempty"`
 }
 
-func (r *BannerPG) Insert(ctx context.Context, name, photoURL, place, moderate, navigate string, userID int32) (*BannerRow, error) {
+func (r *BannerPG) Insert(ctx context.Context, name, photoURL, place, moderate, navigate string, userID int32, days *int32) (*BannerRow, error) {
 	var b BannerRow
 	err := r.pool.QueryRow(ctx, `
-		INSERT INTO "Banner" (name, "photoUrl", place, "moderateState", "navigateToUrl", "userId", "createdAt", "updatedAt")
-		VALUES ($1, $2, $3::"BannerPlace", $4::"BannerModerate", $5, $6, NOW(), NOW())
-		RETURNING id, name, "photoUrl", place::text, "moderateState"::text, "navigateToUrl", "userId", "expiresAt", "createdAt", "updatedAt"`,
-		name, photoURL, place, moderate, navigate, userID,
-	).Scan(&b.ID, &b.Name, &b.PhotoURL, &b.Place, &b.ModerateState, &b.NavigateToURL, &b.UserID, &b.ExpiresAt, &b.CreatedAt, &b.UpdatedAt)
+		INSERT INTO "Banner" (name, "photoUrl", place, "moderateState", "navigateToUrl", "userId", days, "createdAt", "updatedAt")
+		VALUES ($1, $2, $3::"BannerPlace", $4::"BannerModerate", $5, $6, $7, NOW(), NOW())
+		RETURNING id, name, "photoUrl", place::text, "moderateState"::text, "navigateToUrl", "userId", days, "expiresAt", "createdAt", "updatedAt"`,
+		name, photoURL, place, moderate, navigate, userID, days,
+	).Scan(&b.ID, &b.Name, &b.PhotoURL, &b.Place, &b.ModerateState, &b.NavigateToURL, &b.UserID, &b.Days, &b.ExpiresAt, &b.CreatedAt, &b.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +243,7 @@ type ApproveBannerResult struct {
 	AlreadyPaid     bool
 }
 
-func (r *BannerPG) ApproveAndDeduct(ctx context.Context, id int32, price float64) (*ApproveBannerResult, error) {
+func (r *BannerPG) ApproveAndDeduct(ctx context.Context, id int32, pricePerDay float64) (*ApproveBannerResult, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -252,17 +253,22 @@ func (r *BannerPG) ApproveAndDeduct(ctx context.Context, id int32, price float64
 	var userID int32
 	var name, place, moderateState string
 	var isPaid bool
+	var days int32
 	err = tx.QueryRow(ctx, `
-		SELECT "userId", name, place::text, COALESCE("moderateState"::text, 'MODERATE'), COALESCE("isPaid", false)
+		SELECT "userId", name, place::text, COALESCE("moderateState"::text, 'MODERATE'), COALESCE("isPaid", false), COALESCE(days, 30)
 		FROM "Banner"
 		WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&userID, &name, &place, &moderateState, &isPaid)
+	).Scan(&userID, &name, &place, &moderateState, &isPaid, &days)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrBannerNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	if days < 1 {
+		days = 1
+	}
+	price := pricePerDay * float64(days)
 
 	if moderateState == "APPROVED" {
 		return &ApproveBannerResult{
@@ -279,7 +285,7 @@ func (r *BannerPG) ApproveAndDeduct(ctx context.Context, id int32, price float64
 
 	// Если баннер уже был оплачен ранее (например, повторная модерация после редактирования) — повторно деньги не списываем
 	if isPaid {
-		if _, err := tx.Exec(ctx, `UPDATE "Banner" SET "moderateState" = 'APPROVED'::"BannerModerate", "expiresAt" = COALESCE("expiresAt", NOW() + INTERVAL '30 days'), "updatedAt" = NOW() WHERE id = $1`, id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE "Banner" SET "moderateState" = 'APPROVED'::"BannerModerate", "expiresAt" = COALESCE("expiresAt", NOW() + make_interval(days => $2)), "updatedAt" = NOW() WHERE id = $1`, id, days); err != nil {
 			return nil, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -321,7 +327,7 @@ func (r *BannerPG) ApproveAndDeduct(ctx context.Context, id int32, price float64
 		return nil, err
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE "Banner" SET "moderateState" = 'APPROVED'::"BannerModerate", "isPaid" = true, "expiresAt" = NOW() + INTERVAL '30 days', "updatedAt" = NOW() WHERE id = $1`, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE "Banner" SET "moderateState" = 'APPROVED'::"BannerModerate", "isPaid" = true, "expiresAt" = NOW() + make_interval(days => $2), "updatedAt" = NOW() WHERE id = $1`, id, days); err != nil {
 		return nil, err
 	}
 
