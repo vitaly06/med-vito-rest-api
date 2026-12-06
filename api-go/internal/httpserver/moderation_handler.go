@@ -28,7 +28,7 @@ func RegisterModerationRoutes(app fiber.Router, moderation *service.ModerationAd
 				limit = parsed
 			}
 		}
-		out, err := moderation.ListProducts(c.UserContext(), c.Query("filter"), page, limit)
+		out, err := moderation.ListProducts(c.UserContext(), c.Query("filter"), strings.TrimSpace(c.Query("search")), page, limit)
 		if err != nil {
 			return writeAppError(c, err)
 		}

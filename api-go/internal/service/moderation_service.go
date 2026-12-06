@@ -776,14 +776,14 @@ func (s *ModerationAdminService) GetProductThumb(ctx context.Context, productID 
 	return nil, "", img0, nil
 }
 
-func (s *ModerationAdminService) ListProducts(ctx context.Context, filter string, page, pageSize int) (map[string]any, error) {
+func (s *ModerationAdminService) ListProducts(ctx context.Context, filter, search string, page, pageSize int) (map[string]any, error) {
 	if pageSize <= 0 {
 		pageSize = 10
 	}
 	if pageSize > 50 {
 		pageSize = 50
 	}
-	items, total, err := s.repo.ListProductsForModeration(ctx, filter, page, pageSize)
+	items, total, err := s.repo.ListProductsForModeration(ctx, filter, search, page, pageSize)
 	if err != nil {
 		return nil, err
 	}

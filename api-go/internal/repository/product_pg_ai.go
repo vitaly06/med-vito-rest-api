@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,7 +143,7 @@ func (r *ProductPG) ResetProductsForAIModeration(ctx context.Context) (int64, er
 	return tag.RowsAffected(), nil
 }
 
-func (r *ProductPG) ListProductsForModeration(ctx context.Context, filter string, page, pageSize int) ([]ModerationListRow, int, error) {
+func (r *ProductPG) ListProductsForModeration(ctx context.Context, filter, search string, page, pageSize int) ([]ModerationListRow, int, error) {
 	if page <= 0 {
 		page = 1
 	}
@@ -151,8 +152,8 @@ func (r *ProductPG) ListProductsForModeration(ctx context.Context, filter string
 	}
 	offset := (page - 1) * pageSize
 
-	whereSQL, args := buildModerationFilterWhere(filter)
-	countQuery := `SELECT COUNT(*) FROM "Product" p WHERE ` + whereSQL
+	whereSQL, args := buildModerationFilterWhere(filter, search)
+	countQuery := `SELECT COUNT(*) FROM "Product" p JOIN "User" u ON u.id = p."userId" WHERE ` + whereSQL
 
 	var total int
 	if err := r.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
@@ -315,18 +316,21 @@ func (r *ProductPG) GetModerationProductByID(ctx context.Context, productID int3
 	return &out, nil
 }
 
-func buildModerationFilterWhere(filter string) (string, []any) {
+func buildModerationFilterWhere(filter, search string) (string, []any) {
 	const aiApprovedReason = "Одобрено ИИ автоматически"
 
+	var base string
 	switch strings.ToUpper(strings.TrimSpace(filter)) {
+	case "MODERATE":
+		base = `p."moderateState" = 'MODERATE'::"ProductModerate" AND p."isHide" = false AND p."moderationRejectionReason" IS NULL`
 	case "DENIED":
-		return `p."moderateState" = 'DENIDED'::"ProductModerate"`, nil
+		base = `p."moderateState" = 'DENIDED'::"ProductModerate"`
 	case "APPROVED_AI":
-		return `p."moderateState" = 'APPROVED'::"ProductModerate" AND p."isHide" = false AND p."moderationRejectionReason" = '` + aiApprovedReason + `'`, nil
+		base = `p."moderateState" = 'APPROVED'::"ProductModerate" AND p."isHide" = false AND p."moderationRejectionReason" = '` + aiApprovedReason + `'`
 	case "MANUAL":
-		return `(p."moderateState" = 'AI_REVIEWED'::"ProductModerate" OR p."moderateState" = 'MODERATE'::"ProductModerate")`, nil
+		base = `(p."moderateState" = 'AI_REVIEWED'::"ProductModerate" OR (p."moderateState" = 'MODERATE'::"ProductModerate" AND p."moderationRejectionReason" IS NOT NULL)) AND p."isHide" = false`
 	default:
-		return `(
+		base = `(
 			p."moderateState" = 'DENIDED'::"ProductModerate"
 			OR p."moderateState" = 'AI_REVIEWED'::"ProductModerate"
 			OR p."moderateState" = 'MODERATE'::"ProductModerate"
@@ -335,6 +339,17 @@ func buildModerationFilterWhere(filter string) (string, []any) {
 				AND p."isHide" = false
 				AND p."moderationRejectionReason" = '` + aiApprovedReason + `'
 			)
-		)`, nil
+		)`
 	}
+
+	q := strings.TrimSpace(search)
+	if q == "" {
+		return base, nil
+	}
+
+	pattern := "%" + q + "%"
+	if idNum, err := strconv.ParseInt(q, 10, 32); err == nil && idNum > 0 {
+		return base + ` AND (p.id = $1 OR p.name ILIKE $2 OR COALESCE(p.description, '') ILIKE $2 OR COALESCE(u."fullName", '') ILIKE $2 OR COALESCE(u.email, '') ILIKE $2)`, []any{int32(idNum), pattern}
+	}
+	return base + ` AND (p.name ILIKE $1 OR COALESCE(p.description, '') ILIKE $1 OR COALESCE(u."fullName", '') ILIKE $1 OR COALESCE(u.email, '') ILIKE $1)`, []any{pattern}
 }
