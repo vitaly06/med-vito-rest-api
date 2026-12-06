@@ -1,0 +1,2 @@
+ALTER TABLE "Product"
+    ADD COLUMN IF NOT EXISTS "rejectedManually" BOOLEAN NOT NULL DEFAULT false;

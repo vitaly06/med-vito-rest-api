@@ -1063,7 +1063,8 @@ func (r *ProductPG) ToggleProductHide(ctx context.Context, productID int32) (boo
 	return isHide, nil
 }
 
-func (r *ProductPG) SetModerationState(ctx context.Context, productID int32, state string, reason *string) error {
+func (r *ProductPG) SetModerationState(ctx context.Context, productID int32, state string, reason *string, manual ...bool) error {
+	isManual := len(manual) > 0 && manual[0]
 	if state == "APPROVED" {
 		tx, err := r.pool.Begin(ctx)
 		if err != nil {
@@ -1088,10 +1089,10 @@ func (r *ProductPG) SetModerationState(ctx context.Context, productID int32, sta
 		var q string
 		var args []any
 		if reason != nil {
-			q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = $3, "isHide" = false, "freeSlotCharged" = true, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`
+			q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = $3, "rejectedManually" = false, "isHide" = false, "freeSlotCharged" = true, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`
 			args = []any{productID, state, *reason}
 		} else {
-			q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = NULL, "isHide" = false, "freeSlotCharged" = true, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`
+			q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = NULL, "rejectedManually" = false, "isHide" = false, "freeSlotCharged" = true, "updatedAt" = NOW(), "expiresAt" = NOW() + INTERVAL '30 days' WHERE id = $1`
 			args = []any{productID, state}
 		}
 		if _, err := tx.Exec(ctx, q, args...); err != nil {
@@ -1122,14 +1123,15 @@ func (r *ProductPG) SetModerationState(ctx context.Context, productID int32, sta
 		return tx.Commit(ctx)
 	}
 
+	rejectedManually := isManual && state == "DENIDED"
 	var q string
 	var args []any
 	if reason != nil {
-		q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = $3, "updatedAt" = NOW() WHERE id = $1`
-		args = []any{productID, state, *reason}
+		q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = $3, "rejectedManually" = $4, "updatedAt" = NOW() WHERE id = $1`
+		args = []any{productID, state, *reason, rejectedManually}
 	} else {
-		q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = NULL, "updatedAt" = NOW() WHERE id = $1`
-		args = []any{productID, state}
+		q = `UPDATE "Product" SET "moderateState" = $2::"ProductModerate", "moderationRejectionReason" = NULL, "rejectedManually" = $3, "updatedAt" = NOW() WHERE id = $1`
+		args = []any{productID, state, rejectedManually}
 	}
 	tag, err := r.pool.Exec(ctx, q, args...)
 	if err != nil {

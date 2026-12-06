@@ -809,6 +809,7 @@ func (s *ModerationAdminService) ListProducts(ctx context.Context, filter, searc
 			"images":                    thumbs,
 			"moderateState":             item.ModerateState,
 			"moderationRejectionReason": item.ModerationRejectionReason,
+			"rejectedManually":          item.RejectedManually,
 			"createdAt":                 item.CreatedAt,
 			"updatedAt":                 item.UpdatedAt,
 			"category":                  map[string]any{"id": item.CategoryID, "name": item.CategoryName},

@@ -703,7 +703,7 @@ func (s *ProductService) ModerateProduct(ctx context.Context, productID int32, s
 		r := strings.TrimSpace(reason)
 		rptr = &r
 	}
-	if err := s.prod.SetModerationState(ctx, productID, st, rptr); err != nil {
+	if err := s.prod.SetModerationState(ctx, productID, st, rptr, true); err != nil {
 		return err
 	}
 	if st == "DENIDED" && rptr != nil {

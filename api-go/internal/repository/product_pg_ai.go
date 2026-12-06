@@ -38,6 +38,7 @@ type ModerationListRow struct {
 	Images                    []string
 	ModerateState             string
 	ModerationRejectionReason *string
+	RejectedManually          bool
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
 	CategoryID                int32
@@ -177,6 +178,7 @@ func (r *ProductPG) ListProductsForModeration(ctx context.Context, filter, searc
 			END,
 			p."moderateState"::text,
 			p."moderationRejectionReason",
+			COALESCE(p."rejectedManually", false),
 			p."createdAt",
 			p."updatedAt",
 			c.id,
@@ -214,6 +216,7 @@ func (r *ProductPG) ListProductsForModeration(ctx context.Context, filter, searc
 			&row.Images,
 			&row.ModerateState,
 			&row.ModerationRejectionReason,
+			&row.RejectedManually,
 			&row.CreatedAt,
 			&row.UpdatedAt,
 			&row.CategoryID,
@@ -244,6 +247,7 @@ func (r *ProductPG) GetModerationProductByID(ctx context.Context, productID int3
 			p."videoUrl",
 			p."moderateState"::text,
 			p."moderationRejectionReason",
+			COALESCE(p."rejectedManually", false),
 			p."createdAt",
 			p."updatedAt",
 			c.id,
@@ -324,7 +328,9 @@ func buildModerationFilterWhere(filter, search string) (string, []any) {
 	case "MODERATE":
 		base = `p."moderateState" = 'MODERATE'::"ProductModerate" AND p."isHide" = false AND p."moderationRejectionReason" IS NULL`
 	case "DENIED":
-		base = `p."moderateState" = 'DENIDED'::"ProductModerate"`
+		base = `p."moderateState" = 'DENIDED'::"ProductModerate" AND COALESCE(p."rejectedManually", false) = false`
+	case "DENIED_MANUAL":
+		base = `p."moderateState" = 'DENIDED'::"ProductModerate" AND COALESCE(p."rejectedManually", false) = true`
 	case "APPROVED_AI":
 		base = `p."moderateState" = 'APPROVED'::"ProductModerate" AND p."isHide" = false AND p."moderationRejectionReason" = '` + aiApprovedReason + `'`
 	case "MANUAL":
