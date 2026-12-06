@@ -487,7 +487,7 @@ func (r *ProductPG) UpdateProductTx(ctx context.Context, productID, userID int32
 	}
 
 	if name != nil || description != nil || address != nil || images != nil {
-		sets = append(sets, `"moderateState" = 'MODERATE'::"ProductModerate"`)
+		sets = append(sets, `"moderateState" = 'MODERATE'::"ProductModerate"`, `"moderationRejectionReason" = NULL`, `"rejectedManually" = false`)
 	}
 	sets = append(sets, `"updatedAt" = NOW()`)
 
@@ -568,7 +568,7 @@ func (r *ProductPG) UpdateProductPartial(ctx context.Context, productID int32, n
 	}
 	// При редактировании ключевых полей отправляем на повторную модерацию
 	if name != nil || description != nil || address != nil || images != nil {
-		sets = append(sets, `"moderateState" = 'MODERATE'::"ProductModerate"`)
+		sets = append(sets, `"moderateState" = 'MODERATE'::"ProductModerate"`, `"moderationRejectionReason" = NULL`, `"rejectedManually" = false`)
 	}
 	sets = append(sets, `"updatedAt" = NOW()`)
 	args = append(args, productID)

@@ -326,15 +326,17 @@ func buildModerationFilterWhere(filter, search string) (string, []any) {
 	var base string
 	switch strings.ToUpper(strings.TrimSpace(filter)) {
 	case "MODERATE":
-		base = `p."moderateState" = 'MODERATE'::"ProductModerate" AND p."isHide" = false AND p."moderationRejectionReason" IS NULL`
+		base = `p."moderateState" = 'MODERATE'::"ProductModerate" AND p."isHide" = false`
 	case "DENIED":
 		base = `p."moderateState" = 'DENIDED'::"ProductModerate" AND COALESCE(p."rejectedManually", false) = false`
 	case "DENIED_MANUAL":
 		base = `p."moderateState" = 'DENIDED'::"ProductModerate" AND COALESCE(p."rejectedManually", false) = true`
 	case "APPROVED_AI":
 		base = `p."moderateState" = 'APPROVED'::"ProductModerate" AND p."isHide" = false AND p."moderationRejectionReason" = '` + aiApprovedReason + `'`
+	case "APPROVED_MANUAL":
+		base = `p."moderateState" = 'APPROVED'::"ProductModerate" AND p."isHide" = false AND COALESCE(p."moderationRejectionReason", '') <> '` + aiApprovedReason + `'`
 	case "MANUAL":
-		base = `(p."moderateState" = 'AI_REVIEWED'::"ProductModerate" OR (p."moderateState" = 'MODERATE'::"ProductModerate" AND p."moderationRejectionReason" IS NOT NULL)) AND p."isHide" = false`
+		base = `p."moderateState" = 'AI_REVIEWED'::"ProductModerate" AND p."isHide" = false`
 	default:
 		base = `(
 			p."moderateState" = 'DENIDED'::"ProductModerate"
