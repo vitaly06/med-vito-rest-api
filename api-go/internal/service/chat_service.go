@@ -183,7 +183,9 @@ func (s *ChatService) EnsureNotificationChat(ctx context.Context, userID int32) 
 }
 
 func (s *ChatService) GetUserChats(ctx context.Context, userID int32) ([]map[string]any, error) {
-	_, _ = s.EnsureNotificationChat(ctx, userID)
+	if _, err := s.EnsureNotificationChat(ctx, userID); err != nil {
+		log.Printf("EnsureNotificationChat error for user=%d: %v", userID, err)
+	}
 	rows, err := s.repo.ListChatsForUser(ctx, userID)
 	if err != nil {
 		return nil, err

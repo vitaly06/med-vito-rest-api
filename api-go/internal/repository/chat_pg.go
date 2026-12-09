@@ -358,13 +358,13 @@ func (r *ChatPG) FindStaffUserForNotification(ctx context.Context, excludeUserID
 	err := r.pool.QueryRow(ctx, `
 		SELECT u.id FROM "User" u
 		JOIN "Role" r ON r.id = u."roleId"
-		WHERE r.name IN ('SUPERADMIN', 'ADMIN', 'SENIOR_MODERATOR', 'MODERATOR')
+		WHERE UPPER(r.name) IN ('SUPERADMIN', 'ADMIN', 'SENIOR_MODERATOR', 'MODERATOR')
 		ORDER BY (u.id = $1) ASC,
-			CASE r.name WHEN 'SUPERADMIN' THEN 1 WHEN 'ADMIN' THEN 2 WHEN 'SENIOR_MODERATOR' THEN 3 ELSE 4 END,
+			CASE UPPER(r.name) WHEN 'SUPERADMIN' THEN 1 WHEN 'ADMIN' THEN 2 WHEN 'SENIOR_MODERATOR' THEN 3 ELSE 4 END,
 			u.id
 		LIMIT 1`, excludeUserID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrNotFound
+		return excludeUserID, nil
 	}
 	return id, err
 }
