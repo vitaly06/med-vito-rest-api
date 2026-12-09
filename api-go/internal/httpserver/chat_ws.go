@@ -148,6 +148,24 @@ type typingData struct {
 }
 
 func RegisterChatWS(app *fiber.App, auth *service.AuthService, chat *service.ChatService) {
+	chat.SetNotificationBroadcaster(func(userID, chatID int32, msg map[string]any, product any, companion any) {
+		emit := map[string]any{
+			"id": msg["id"], "content": msg["content"], "senderId": msg["senderId"], "sender": msg["sender"],
+			"isFromMe": false, "createdAt": msg["createdAt"], "timeString": msg["timeString"], "chatId": chatID,
+		}
+		for _, rc := range chatNativeHub.roomClients(chatID) {
+			_ = rc.conn.WriteJSON(wsOutgoing{Event: "newMessage", Data: emit})
+		}
+		for _, uc := range chatNativeHub.userClients(userID) {
+			_ = uc.conn.WriteJSON(wsOutgoing{
+				Event: "newChatMessage",
+				Data: map[string]any{
+					"chatId": chatID, "message": msg, "product": product, "companion": companion,
+				},
+			})
+		}
+	})
+
 	app.Use("/ws/chat", func(c *fiber.Ctx) error {
 		if websocket.IsWebSocketUpgrade(c) {
 			return c.Next()

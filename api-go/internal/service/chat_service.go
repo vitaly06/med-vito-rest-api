@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"slices"
 	"strings"
@@ -19,16 +20,61 @@ import (
 	"med-vito/api-go/internal/repository"
 )
 
+type ChatNotificationBroadcaster func(userID, chatID int32, msg map[string]any, product any, companion any)
+
 type ChatService struct {
-	repo  *repository.ChatPG
-	users *repository.UserPG
-	rdb   *redis.Client
-	s3    *s3client.Client
-	cfg   config.Config
+	repo     *repository.ChatPG
+	users    *repository.UserPG
+	rdb      *redis.Client
+	s3       *s3client.Client
+	cfg      config.Config
+	onNotify ChatNotificationBroadcaster
 }
 
 func NewChatService(repo *repository.ChatPG, users *repository.UserPG, rdb *redis.Client, s3 *s3client.Client, cfg config.Config) *ChatService {
 	return &ChatService{repo: repo, users: users, rdb: rdb, s3: s3, cfg: cfg}
+}
+
+func (s *ChatService) SetNotificationBroadcaster(fn ChatNotificationBroadcaster) {
+	s.onNotify = fn
+}
+
+// NotifyUser sends a system/moderation/action notification into the user's
+// dedicated notifications chat (isModerationChat = true), separate from SupportTicket.
+func (s *ChatService) NotifyUser(ctx context.Context, userID int32, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" || userID <= 0 {
+		return
+	}
+	staffID, err := s.repo.FindStaffUserForNotification(ctx, userID)
+	if err != nil {
+		log.Printf("chat notify: FindStaffUserForNotification error for user=%d: %v", userID, err)
+		return
+	}
+	chatID, err := s.repo.FindOrCreateNotificationChat(ctx, staffID, userID)
+	if err != nil {
+		log.Printf("chat notify: FindOrCreateNotificationChat error for user=%d: %v", userID, err)
+		return
+	}
+	msgID, createdAt, err := s.repo.InsertNotificationMessage(ctx, chatID, staffID, userID, text)
+	if err != nil {
+		log.Printf("chat notify: InsertNotificationMessage error for user=%d chat=%d: %v", userID, chatID, err)
+		return
+	}
+	if s.onNotify != nil {
+		msg := map[string]any{
+			"id":         msgID,
+			"content":    text,
+			"senderId":   staffID,
+			"sender":     map[string]any{"id": staffID, "fullName": "Уведомления"},
+			"isFromMe":   false,
+			"isRead":     false,
+			"createdAt":  createdAt,
+			"timeString": messageTimeString(createdAt),
+		}
+		comp := map[string]any{"id": staffID, "fullName": "Модерация платформы", "phoneNumber": "", "role": "moderation"}
+		s.onNotify(userID, chatID, msg, nil, comp)
+	}
 }
 
 var mskLocation = func() *time.Location {
@@ -288,6 +334,9 @@ func (s *ChatService) GetChatMessages(ctx context.Context, chatID, userID int32,
 	if err != nil {
 		return nil, err
 	}
+	cFull, _ := s.repo.GetChatFull(ctx, chatID)
+	isModChat := cFull != nil && cFull.IsModerationChat
+
 	slices.Reverse(rows)
 	msgs := make([]map[string]any, 0, len(rows))
 	for _, m := range rows {
@@ -303,13 +352,19 @@ func (s *ChatService) GetChatMessages(ctx context.Context, chatID, userID int32,
 		} else {
 			rel = nil
 		}
+		isFromMe := m.SenderID == userID
+		senderName := m.SenderName
+		if isModChat {
+			isFromMe = false
+			senderName = "Уведомления"
+		}
 		msgs = append(msgs, map[string]any{
 			"id":             m.ID,
 			"content":        m.Content,
 			"senderId":       m.SenderID,
-			"sender":         map[string]any{"id": m.SenderID, "fullName": m.SenderName},
+			"sender":         map[string]any{"id": m.SenderID, "fullName": senderName},
 			"relatedProduct": rel,
-			"isFromMe":       m.SenderID == userID,
+			"isFromMe":       isFromMe,
 			"isRead":         m.IsRead,
 			"readAt":         m.ReadAt,
 			"createdAt":      m.CreatedAt,
@@ -333,6 +388,9 @@ func (s *ChatService) GetChatMessages(ctx context.Context, chatID, userID int32,
 
 // SendMessage — как Nest chat.sendMessage (для REST при необходимости и для Socket.IO).
 func (s *ChatService) SendMessage(ctx context.Context, chatID, senderID int32, content string) (map[string]any, error) {
+	if cFull, err := s.repo.GetChatFull(ctx, chatID); err == nil && cFull != nil && cFull.IsModerationChat {
+		return nil, &AppError{400, "Это чат системных уведомлений. Для вопросов обратитесь в службу поддержки"}
+	}
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return nil, &AppError{400, "Пустое сообщение"}

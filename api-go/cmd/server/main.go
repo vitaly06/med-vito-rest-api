@@ -107,6 +107,7 @@ func main() {
 	chatRepo := repository.NewChatPG(pool)
 	revSvc := service.NewReviewService(revRepo, chatRepo, cfg)
 	chatSvc := service.NewChatService(chatRepo, userRepo, rdb, s3c, cfg)
+	supSvc.SetNotificationDelegate(chatSvc.NotifyUser)
 	payRepo := repository.NewPaymentPG(pool)
 	dealRepo := repository.NewDealPG(pool)
 	paySvc := service.NewPaymentService(cfg, payRepo, dealRepo)

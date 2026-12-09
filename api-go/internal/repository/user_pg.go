@@ -227,7 +227,11 @@ func (r *UserPG) ListUsersAdmin(ctx context.Context) ([]UserAdminRow, error) {
 		       COUNT(p."id") FILTER (WHERE p."moderateState" = 'DENIDED'::"ProductModerate")::int,
 		       (SELECT COUNT(DISTINCT pp."productId") FROM "ProductPromotion" pp JOIN "Product" pr ON pr.id = pp."productId" WHERE pr."userId" = u."id" AND pp."isActive" = true AND pp."isPaid" = true AND pp."endDate" >= NOW())::int,
 		       GREATEST(0, COUNT(p."id") FILTER (WHERE p."moderateState" = 'APPROVED'::"ProductModerate" AND NOT p."isHide")::int - (SELECT COUNT(DISTINCT pp."productId") FROM "ProductPromotion" pp JOIN "Product" pr ON pr.id = pp."productId" WHERE pr."userId" = u."id" AND pp."isActive" = true AND pp."isPaid" = true AND pp."endDate" >= NOW())::int),
-		       COALESCE(u."usedFreeAds", 0),
+		       CASE
+		         WHEN DATE_TRUNC('month', COALESCE(u."lastAdLimitReset", NOW()) AT TIME ZONE 'UTC') = DATE_TRUNC('month', NOW() AT TIME ZONE 'UTC')
+		         THEN COALESCE(u."usedFreeAds", 0)
+		         ELSE 0
+		       END,
 		       COALESCE(u."freeAdsLimit", 6),
 		       COALESCE((SELECT COUNT(*)::int FROM "Review" rev WHERE rev."reviewedUserId" = u."id"), 0)::int
 		FROM "User" u

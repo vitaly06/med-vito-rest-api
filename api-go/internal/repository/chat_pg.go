@@ -321,6 +321,20 @@ func (r *ChatPG) MarkChatMessagesRead(ctx context.Context, chatID, userID int32)
 		return ErrForbiddenChat
 	}
 
+	if buyerID == sellerID {
+		_, err = tx.Exec(ctx, `
+			UPDATE "Message" SET "isRead" = true, "readAt" = NOW(), "updatedAt" = NOW()
+			WHERE "chatId" = $1 AND "isRead" = false`, chatID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE "Chat" SET "unreadCountBuyer" = 0, "unreadCountSeller" = 0, "updatedAt" = NOW() WHERE id = $1`, chatID)
+		if err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+
 	_, err = tx.Exec(ctx, `
 		UPDATE "Message" SET "isRead" = true, "readAt" = NOW(), "updatedAt" = NOW()
 		WHERE "chatId" = $1 AND "senderId" <> $2 AND "isRead" = false`, chatID, userID)
@@ -337,4 +351,103 @@ func (r *ChatPG) MarkChatMessagesRead(ctx context.Context, chatID, userID int32)
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func (r *ChatPG) FindStaffUserForNotification(ctx context.Context, excludeUserID int32) (int32, error) {
+	var id int32
+	err := r.pool.QueryRow(ctx, `
+		SELECT u.id FROM "User" u
+		JOIN "Role" r ON r.id = u."roleId"
+		WHERE r.name IN ('SUPERADMIN', 'ADMIN', 'SENIOR_MODERATOR', 'MODERATOR')
+		ORDER BY (u.id = $1) ASC,
+			CASE r.name WHEN 'SUPERADMIN' THEN 1 WHEN 'ADMIN' THEN 2 WHEN 'SENIOR_MODERATOR' THEN 3 ELSE 4 END,
+			u.id
+		LIMIT 1`, excludeUserID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return id, err
+}
+
+func (r *ChatPG) FindOrCreateNotificationChat(ctx context.Context, staffID, userID int32) (int32, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9002, $1)`, userID); err != nil {
+		return 0, err
+	}
+
+	var chatID int32
+	err = tx.QueryRow(ctx, `
+		SELECT id FROM "Chat"
+		WHERE "isModerationChat" = true AND "productId" IS NULL
+		  AND ("sellerId" = $1 OR "buyerId" = $1)
+		ORDER BY "lastMessageAt" DESC, id DESC
+		LIMIT 1`, userID).Scan(&chatID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `
+			INSERT INTO "Chat" ("buyerId", "sellerId", "productId", "isModerationChat", "lastMessageAt", "createdAt", "updatedAt")
+			VALUES ($1, $2, NULL, true, NOW(), NOW(), NOW())
+			RETURNING id`, staffID, userID).Scan(&chatID)
+		if err != nil {
+			return 0, err
+		}
+	} else if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return chatID, nil
+}
+
+func (r *ChatPG) InsertNotificationMessage(ctx context.Context, chatID, staffID, recipientID int32, content string) (int32, time.Time, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var buyerID, sellerID int32
+	err = tx.QueryRow(ctx, `SELECT "buyerId", "sellerId" FROM "Chat" WHERE id = $1`, chatID).Scan(&buyerID, &sellerID)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+
+	var msgID int32
+	var createdAt time.Time
+	err = tx.QueryRow(ctx, `
+		INSERT INTO "Message" (content, "senderId", "chatId", "isRead", "createdAt", "updatedAt")
+		VALUES ($1, $2, $3, false, NOW(), NOW())
+		RETURNING id, "createdAt"`, content, staffID, chatID).Scan(&msgID, &createdAt)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+
+	incBuyer := 0
+	incSeller := 0
+	if recipientID == sellerID {
+		incSeller = 1
+	} else {
+		incBuyer = 1
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE "Chat" SET
+			"lastMessageId" = $1,
+			"lastMessageAt" = NOW(),
+			"unreadCountBuyer" = "unreadCountBuyer" + $2,
+			"unreadCountSeller" = "unreadCountSeller" + $3,
+			"updatedAt" = NOW()
+		WHERE id = $4`, msgID, incBuyer, incSeller, chatID)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, time.Time{}, err
+	}
+	return msgID, createdAt, nil
 }

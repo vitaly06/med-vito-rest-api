@@ -35,15 +35,21 @@ var (
 type WSMessageNotifier func(ownerID int32, ticketID int32, msg *repository.SupportMessageOut)
 
 type SupportService struct {
-	repo     *repository.SupportPG
-	rdb      *redis.Client
-	s3       *s3client.Client
-	onNewMsg WSMessageNotifier
+	repo        *repository.SupportPG
+	rdb         *redis.Client
+	s3          *s3client.Client
+	onNewMsg    WSMessageNotifier
+	onUserNotif func(ctx context.Context, userID int32, text string)
 }
 
 // SetWSNotifier устанавливает хук для WS-бродкаста.
 func (s *SupportService) SetWSNotifier(fn WSMessageNotifier) {
 	s.onNewMsg = fn
+}
+
+// SetNotificationDelegate redirects user action/system notifications to the separate notifications chat.
+func (s *SupportService) SetNotificationDelegate(fn func(ctx context.Context, userID int32, text string)) {
+	s.onUserNotif = fn
 }
 
 const supportCenterDisplayName = "Служба поддержки"
@@ -309,9 +315,15 @@ func (s *SupportService) TicketStats(ctx context.Context) (*repository.SupportSt
 }
 
 // NotifyUserBilling — уведомление о лимите/списании в чат «Служба поддержки».
+// NotifyUserBilling — уведомление о действиях с объявлениями, баннерами, модерацией и списаниях.
+// Направляется в отдельный чат уведомлений (не в техподдержку), если делегат задан.
 func (s *SupportService) NotifyUserBilling(ctx context.Context, userID int32, text string) {
 	text = strings.TrimSpace(text)
 	if text == "" || userID <= 0 {
+		return
+	}
+	if s.onUserNotif != nil {
+		s.onUserNotif(ctx, userID, text)
 		return
 	}
 	staffID, err := s.repo.FirstStaffUserID(ctx)
