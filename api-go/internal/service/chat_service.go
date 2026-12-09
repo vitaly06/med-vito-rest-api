@@ -72,7 +72,7 @@ func (s *ChatService) NotifyUser(ctx context.Context, userID int32, text string)
 			"createdAt":  createdAt,
 			"timeString": messageTimeString(createdAt),
 		}
-		comp := map[string]any{"id": staffID, "fullName": "Модерация платформы", "phoneNumber": "", "role": "moderation"}
+		comp := map[string]any{"id": staffID, "fullName": "Системные уведомления", "phoneNumber": "", "role": "moderation"}
 		s.onNotify(userID, chatID, msg, nil, comp)
 	}
 }
@@ -174,7 +174,16 @@ func (s *ChatService) StartDirectChat(ctx context.Context, sellerID, buyerID int
 	return s.formatStartChat(full), nil
 }
 
+func (s *ChatService) EnsureNotificationChat(ctx context.Context, userID int32) (int32, error) {
+	staffID, err := s.repo.FindStaffUserForNotification(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	return s.repo.FindOrCreateNotificationChat(ctx, staffID, userID)
+}
+
 func (s *ChatService) GetUserChats(ctx context.Context, userID int32) ([]map[string]any, error) {
+	_, _ = s.EnsureNotificationChat(ctx, userID)
 	rows, err := s.repo.ListChatsForUser(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -190,7 +199,7 @@ func (s *ChatService) GetUserChats(ctx context.Context, userID int32) ([]map[str
 			compID, compName, compPhone = chat.BuyerID, chat.BuyerName, chat.BuyerPhone
 		}
 		if chat.IsModerationChat {
-			compName = "Модерация платформы"
+			compName = "Системные уведомления"
 			compPhone = ""
 		}
 		unread := chat.UnreadSeller
@@ -270,7 +279,7 @@ func (s *ChatService) GetChatInfo(ctx context.Context, chatID, userID int32) (ma
 		comp = map[string]any{"id": c.BuyerID, "fullName": c.BuyerName, "phoneNumber": c.BuyerPhone, "role": "buyer"}
 	}
 	if c.IsModerationChat {
-		comp["fullName"] = "Модерация платформы"
+		comp["fullName"] = "Системные уведомления"
 		comp["phoneNumber"] = ""
 		comp["role"] = "moderation"
 	}
