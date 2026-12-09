@@ -49,6 +49,9 @@ func GetSessionIDs(c *fiber.Ctx) []string {
 }
 
 func GetSessionID(c *fiber.Ctx) string {
+	if sid, ok := c.Locals("session_id").(string); ok && sid != "" {
+		return sid
+	}
 	ids := GetSessionIDs(c)
 	if len(ids) > 0 {
 		return ids[0]
@@ -91,6 +94,7 @@ func RequireSession(auth *service.AuthService) fiber.Handler {
 		if u == nil {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"statusCode": fiber.StatusUnauthorized, "message": "Сессия недействительна или истекла"})
 		}
+		c.Locals("session_id", sid)
 		if u.IsBanned {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"statusCode": fiber.StatusForbidden, "message": "Ваш аккаунт заблокирован", "code": "USER_BANNED"})
 		}
@@ -141,7 +145,7 @@ func RequireRoleLevel(auth *service.AuthService, minLevel int, denyMessage strin
 		if len(ids) == 0 {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"statusCode": fiber.StatusUnauthorized, "message": "Сессия не найдена"})
 		}
-		u, _, err := resolveSessionUser(c, auth)
+		u, sid, err := resolveSessionUser(c, auth)
 		if err != nil && u == nil {
 			if strings.Contains(err.Error(), "expired") || strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "no session") {
 				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"statusCode": fiber.StatusUnauthorized, "message": "Сессия недействительна или истекла"})
@@ -151,6 +155,7 @@ func RequireRoleLevel(auth *service.AuthService, minLevel int, denyMessage strin
 		if u == nil {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"statusCode": fiber.StatusUnauthorized, "message": "Сессия недействительна или истекла"})
 		}
+		c.Locals("session_id", sid)
 		if u.IsBanned {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"statusCode": fiber.StatusForbidden, "message": "Ваш аккаунт заблокирован", "code": "USER_BANNED"})
 		}
@@ -179,7 +184,7 @@ func RequirePermission(auth *service.AuthService, permission, denyMessage string
 		if len(ids) == 0 {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"statusCode": fiber.StatusUnauthorized, "message": "Сессия не найдена"})
 		}
-		u, _, err := resolveSessionUser(c, auth)
+		u, sid, err := resolveSessionUser(c, auth)
 		if err != nil && u == nil {
 			if strings.Contains(err.Error(), "expired") || strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "no session") {
 				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"statusCode": fiber.StatusUnauthorized, "message": "Сессия недействительна или истекла"})
@@ -189,6 +194,7 @@ func RequirePermission(auth *service.AuthService, permission, denyMessage string
 		if u == nil {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"statusCode": fiber.StatusUnauthorized, "message": "Сессия недействительна или истекла"})
 		}
+		c.Locals("session_id", sid)
 		if u.IsBanned {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"statusCode": fiber.StatusForbidden, "message": "Ваш аккаунт заблокирован", "code": "USER_BANNED"})
 		}

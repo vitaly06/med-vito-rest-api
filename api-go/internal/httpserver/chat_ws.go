@@ -186,9 +186,11 @@ func RegisterChatWS(app *fiber.App, auth *service.AuthService, chat *service.Cha
 			log.Printf("Native WS chat disconnected: user=%d", u.ID)
 		}()
 
+		c.SetReadLimit(10 * 1024 * 1024)
 		_ = c.SetReadDeadline(time.Now().Add(120 * time.Second))
 		c.SetPongHandler(func(string) error {
-			_ = c.SetReadDeadline(time.Now().Add(120 * time.Second))
+			c.SetReadLimit(10 * 1024 * 1024)
+		_ = c.SetReadDeadline(time.Now().Add(120 * time.Second))
 			return nil
 		})
 

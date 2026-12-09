@@ -578,10 +578,18 @@ func (r *ProductPG) GetProductCard(ctx context.Context, productID int32) (*Produ
 	if err != nil {
 		return nil, err
 	}
-	frows, err := r.pool.Query(ctx, `
-		SELECT tf.name, pfv.value FROM "ProductFieldValue" pfv
-		JOIN "TypeField" tf ON tf.id = pfv."fieldId"
-		WHERE pfv."productId" = $1`, productID)
+	var frows pgx.Rows
+	if card.TypeID != nil {
+		frows, err = r.pool.Query(ctx, `
+			SELECT tf.name, pfv.value FROM "ProductFieldValue" pfv
+			JOIN "TypeField" tf ON tf.id = pfv."fieldId"
+			WHERE pfv."productId" = $1 AND tf."typeId" = $2`, productID, *card.TypeID)
+	} else {
+		frows, err = r.pool.Query(ctx, `
+			SELECT tf.name, pfv.value FROM "ProductFieldValue" pfv
+			JOIN "TypeField" tf ON tf.id = pfv."fieldId"
+			WHERE pfv."productId" = $1`, productID)
+	}
 	if err != nil {
 		return nil, err
 	}

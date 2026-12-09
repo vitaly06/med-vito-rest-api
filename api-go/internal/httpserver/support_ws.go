@@ -156,6 +156,9 @@ func RegisterSupportWS(app *fiber.App, auth *service.AuthService, sup *service.S
 		}
 		payload := map[string]any{"ticketId": ticketID, "message": &masked}
 		supportNativeHub.broadcastToTicket(ticketID, "newSupportMessage", payload)
+		if ownerID > 0 && msg.AuthorID != ownerID {
+			supportNativeHub.broadcastToUser(ownerID, "supportNotification", payload)
+		}
 	})
 
 	app.Use("/ws/support", func(c *fiber.Ctx) error {

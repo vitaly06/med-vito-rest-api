@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/redis/go-redis/v9"
+
+	"med-vito/api-go/internal/pkg/imgutil"
+	"med-vito/api-go/internal/pkg/s3client"
 	"med-vito/api-go/internal/rbac"
 	"med-vito/api-go/internal/repository"
 )
@@ -31,6 +36,8 @@ type WSMessageNotifier func(ownerID int32, ticketID int32, msg *repository.Suppo
 
 type SupportService struct {
 	repo     *repository.SupportPG
+	rdb      *redis.Client
+	s3       *s3client.Client
 	onNewMsg WSMessageNotifier
 }
 
@@ -62,8 +69,8 @@ func maskTicketModeratorForUser(t *repository.SupportTicketFull) {
 	}
 }
 
-func NewSupportService(repo *repository.SupportPG) *SupportService {
-	return &SupportService{repo: repo}
+func NewSupportService(repo *repository.SupportPG, rdb *redis.Client, s3 *s3client.Client) *SupportService {
+	return &SupportService{repo: repo, rdb: rdb, s3: s3}
 }
 
 func validateSupportMessageText(text string) error {
@@ -98,8 +105,8 @@ func (s *SupportService) CreateTicket(ctx context.Context, userID int32, theme, 
 	if utf8.RuneCountInString(subject) > 200 {
 		return nil, &AppError{400, "Заголовок не должен превышать 200 символов"}
 	}
-	message = strings.TrimSpace(message)
-	if err := validateSupportMessageText(message); err != nil {
+	message, isImage, err := s.prepareSupportMessage(ctx, userID, message)
+	if err != nil {
 		return nil, err
 	}
 	priority = strings.TrimSpace(priority)
@@ -109,7 +116,41 @@ func (s *SupportService) CreateTicket(ctx context.Context, userID int32, theme, 
 	if !validTicketPriority[priority] {
 		return nil, &AppError{400, "Некорректный приоритет"}
 	}
-	return s.repo.CreateTicket(ctx, userID, theme, subject, priority, message)
+	t, err := s.repo.CreateTicket(ctx, userID, theme, subject, priority, message)
+	if err == nil && isImage {
+		recordChatImageSent(ctx, s.rdb, userID)
+	}
+	return t, err
+}
+
+func (s *SupportService) prepareSupportMessage(ctx context.Context, userID int32, text string) (string, bool, error) {
+	if err := checkAndRecordChatMessageRateLimit(ctx, s.rdb, userID); err != nil {
+		return "", false, err
+	}
+	text = strings.TrimSpace(text)
+	if err := validateSupportMessageText(text); err != nil {
+		return "", false, err
+	}
+	if strings.HasPrefix(text, "data:image/") {
+		if err := checkChatImageLimit(ctx, s.rdb, userID); err != nil {
+			return "", false, err
+		}
+		name, ct, cleanBytes, err := imgutil.StripMetadataToBytesFromDataURL(text)
+		if err != nil {
+			return "", false, &AppError{400, "Некорректное изображение"}
+		}
+		if s.s3 != nil {
+			if url, err := s.s3.Upload(ctx, "chat", name, ct, cleanBytes); err == nil {
+				return url, true, nil
+			}
+		}
+		cleaned, err := imgutil.StripMetadataFromDataURL(text)
+		if err != nil {
+			return "", false, &AppError{400, "Некорректное изображение"}
+		}
+		return cleaned, true, nil
+	}
+	return text, false, nil
 }
 
 type TicketWithMessages struct {
@@ -203,8 +244,8 @@ func listTicketsResponse(list []repository.SupportTicketListItem, total, page, l
 }
 
 func (s *SupportService) SendMessage(ctx context.Context, ticketID, userID int32, text string, isModerator bool) (*repository.SupportMessageOut, error) {
-	text = strings.TrimSpace(text)
-	if err := validateSupportMessageText(text); err != nil {
+	text, isImage, err := s.prepareSupportMessage(ctx, userID, text)
+	if err != nil {
 		return nil, err
 	}
 	ownerID, st, err := s.repo.GetTicketOwnerID(ctx, ticketID)
@@ -221,10 +262,15 @@ func (s *SupportService) SendMessage(ctx context.Context, ticketID, userID int32
 		return nil, &AppError{400, "Нельзя отправлять сообщения в закрытый тикет"}
 	}
 	msg, err := s.repo.SendMessageTx(ctx, ticketID, userID, text, isModerator, st)
-	if err == nil && s.onNewMsg != nil {
-		wsMsg := *msg
-		maskSupportMessageForUser(&wsMsg, ownerID)
-		s.onNewMsg(ownerID, ticketID, &wsMsg)
+	if err == nil {
+		if isImage {
+			recordChatImageSent(ctx, s.rdb, userID)
+		}
+		if s.onNewMsg != nil {
+			wsMsg := *msg
+			maskSupportMessageForUser(&wsMsg, ownerID)
+			s.onNewMsg(ownerID, ticketID, &wsMsg)
+		}
 	}
 	return msg, err
 }
@@ -265,15 +311,20 @@ func (s *SupportService) TicketStats(ctx context.Context) (*repository.SupportSt
 // NotifyUserBilling — уведомление о лимите/списании в чат «Служба поддержки».
 func (s *SupportService) NotifyUserBilling(ctx context.Context, userID int32, text string) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" || userID <= 0 {
 		return
 	}
 	staffID, err := s.repo.FirstStaffUserID(ctx)
 	if err != nil {
+		log.Printf("support notify: FirstStaffUserID error for user=%d: %v", userID, err)
 		return
 	}
 	ticketID, msg, err := s.repo.PostStaffNotification(ctx, userID, staffID, text)
-	if err == nil && msg != nil && s.onNewMsg != nil {
+	if err != nil {
+		log.Printf("support notify: PostStaffNotification error for user=%d: %v", userID, err)
+		return
+	}
+	if msg != nil && s.onNewMsg != nil {
 		wsMsg := *msg
 		maskSupportMessageForUser(&wsMsg, userID)
 		s.onNewMsg(userID, ticketID, &wsMsg)

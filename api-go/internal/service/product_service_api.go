@@ -39,14 +39,16 @@ func (s *ProductService) DeleteProduct(ctx context.Context, productID, userID in
 	if err := s.prod.DeleteProductByID(ctx, productID); err != nil {
 		return nil, err
 	}
-	// Уведомление при действии администратора
-	if isAdmin && uid != userID {
-		if ownerEmail != "" {
-			go s.sendProductEmail(ownerEmail, fmt.Sprintf("Объявление «%s» удалено", prodName), fmt.Sprintf("<p>Ваше объявление «%s» (ID %d) удалено администратором.</p>", prodName, productID))
-		}
-		if s.support != nil && uid > 0 {
+	// Уведомление при удалении товара
+	if s.support != nil && uid > 0 {
+		if isAdmin && uid != userID {
 			go s.support.NotifyUserBilling(context.Background(), uid, fmt.Sprintf("⚠️ Ваше объявление «%s» (ID %d) было удалено администратором.", prodName, productID))
+		} else {
+			go s.support.NotifyUserBilling(context.Background(), uid, fmt.Sprintf("🗑️ Ваше объявление «%s» (ID %d) удалено.", prodName, productID))
 		}
+	}
+	if isAdmin && uid != userID && ownerEmail != "" {
+		go s.sendProductEmail(ownerEmail, fmt.Sprintf("Объявление «%s» удалено", prodName), fmt.Sprintf("<p>Ваше объявление «%s» (ID %d) удалено администратором.</p>", prodName, productID))
 	}
 	return map[string]any{"message": "Товар успешно удалён"}, nil
 }
@@ -244,12 +246,29 @@ func (s *ProductService) UpdateProduct(ctx context.Context, productID, userID in
 		}
 		return nil, &AppError{400, "Ошибка при обновлении: " + err.Error()}
 	}
+	if effectiveTypeID != nil {
+		if err := s.prod.DeleteMismatchedProductFieldValues(ctx, productID, *effectiveTypeID); err != nil {
+			return nil, err
+		}
+	}
+	var allowedDraftFields map[int32]struct{}
+	if isDraft && effectiveTypeID != nil && len(fieldIDs) > 0 {
+		if allowed, err := s.prod.FilterTypeFieldIDsByType(ctx, *effectiveTypeID, fieldIDs); err == nil {
+			allowedDraftFields = allowed
+		}
+	}
 	for k, v := range fvMap {
 		fid64, err := strconv.ParseInt(k, 10, 32)
 		if err != nil {
 			continue
 		}
-		if err := s.prod.UpsertProductFieldValue(ctx, productID, int32(fid64), v); err != nil {
+		fid := int32(fid64)
+		if allowedDraftFields != nil {
+			if _, ok := allowedDraftFields[fid]; !ok {
+				continue
+			}
+		}
+		if err := s.prod.UpsertProductFieldValue(ctx, productID, fid, v); err != nil {
 			return nil, err
 		}
 	}
@@ -679,6 +698,13 @@ func (s *ProductService) ToggleProduct(ctx context.Context, productID, userID in
 		out["cost"] = res.Cost
 		out["bonusDeducted"] = res.BonusDeducted
 		out["balanceDeducted"] = res.BalanceDeducted
+	}
+	if s.support != nil && userID > 0 {
+		if res.IsHide {
+			go s.support.NotifyUserBilling(context.Background(), userID, fmt.Sprintf("📦 Ваше объявление (ID %d) снято с публикации.", productID))
+		} else {
+			go s.support.NotifyUserBilling(context.Background(), userID, fmt.Sprintf("📦 Ваше объявление (ID %d) возвращено в публикацию.", productID))
+		}
 	}
 	return out, nil
 }

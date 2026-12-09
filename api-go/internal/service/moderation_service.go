@@ -332,6 +332,12 @@ func (s *ModerationService) applyDecision(ctx context.Context, productID int32, 
 			msg := fmt.Sprintf("✅ Ваш товар «%s» успешно прошёл автоматическую модерацию и опубликован.", name)
 			go s.support.NotifyUserBilling(context.Background(), sellerID, msg)
 		}
+	} else if state == "AI_REVIEWED" && s.support != nil {
+		name, sellerID, err := s.repo.GetProductNameAndSeller(ctx, productID)
+		if err == nil {
+			msg := fmt.Sprintf("🔍 Ваш товар «%s» передан на ручную проверку модератором. Мы уведомим вас о результате.", name)
+			go s.support.NotifyUserBilling(context.Background(), sellerID, msg)
+		}
 	}
 	return nil
 }
@@ -709,11 +715,12 @@ func shrinkRawImage(raw []byte, maxSide int, fallbackCT string) ([]byte, string)
 }
 
 type ModerationAdminService struct {
-	repo *repository.ProductPG
+	repo    *repository.ProductPG
+	support *SupportService
 }
 
-func NewModerationAdminService(repo *repository.ProductPG) *ModerationAdminService {
-	return &ModerationAdminService{repo: repo}
+func NewModerationAdminService(repo *repository.ProductPG, support *SupportService) *ModerationAdminService {
+	return &ModerationAdminService{repo: repo, support: support}
 }
 
 func (s *ModerationAdminService) RecheckAI(ctx context.Context) (int64, error) {
@@ -935,6 +942,24 @@ func (s *ModerationAdminService) ReviewAppeal(ctx context.Context, me *domain.Us
 	}
 	uid := me.ID
 	s.repo.InsertModerationAudit(ctx, &uid, &role, "appeal", appealID, "APPEAL_REVIEWED", payload)
+	if s.support != nil {
+		if targetUserID, pid, pName, err := s.repo.GetAppealInfo(ctx, appealID); err == nil && targetUserID > 0 {
+			title := pName
+			if title == "" {
+				title = fmt.Sprintf("ID %d", pid)
+			}
+			var msg string
+			if status == "APPROVED" {
+				msg = fmt.Sprintf("✅ Ваша апелляция по товару «%s» одобрена.", title)
+			} else {
+				msg = fmt.Sprintf("❌ Ваша апелляция по товару «%s» отклонена.", title)
+			}
+			if comment != nil && strings.TrimSpace(*comment) != "" {
+				msg += "\nКомментарий: " + strings.TrimSpace(*comment)
+			}
+			go s.support.NotifyUserBilling(context.Background(), targetUserID, msg)
+		}
+	}
 	return nil
 }
 

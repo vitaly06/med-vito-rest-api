@@ -10,19 +10,25 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/redis/go-redis/v9"
+
 	"med-vito/api-go/internal/config"
+	"med-vito/api-go/internal/pkg/imgutil"
 	"med-vito/api-go/internal/pkg/mail"
+	"med-vito/api-go/internal/pkg/s3client"
 	"med-vito/api-go/internal/repository"
 )
 
 type ChatService struct {
 	repo  *repository.ChatPG
 	users *repository.UserPG
+	rdb   *redis.Client
+	s3    *s3client.Client
 	cfg   config.Config
 }
 
-func NewChatService(repo *repository.ChatPG, users *repository.UserPG, cfg config.Config) *ChatService {
-	return &ChatService{repo: repo, users: users, cfg: cfg}
+func NewChatService(repo *repository.ChatPG, users *repository.UserPG, rdb *redis.Client, s3 *s3client.Client, cfg config.Config) *ChatService {
+	return &ChatService{repo: repo, users: users, rdb: rdb, s3: s3, cfg: cfg}
 }
 
 var mskLocation = func() *time.Location {
@@ -331,9 +337,37 @@ func (s *ChatService) SendMessage(ctx context.Context, chatID, senderID int32, c
 	if content == "" {
 		return nil, &AppError{400, "Пустое сообщение"}
 	}
-	if strings.HasPrefix(content, "data:image/") {
+	if err := checkAndRecordChatMessageRateLimit(ctx, s.rdb, senderID); err != nil {
+		return nil, err
+	}
+	isImage := strings.HasPrefix(content, "data:image/")
+	if isImage {
 		if len(content) > 10*1024*1024 {
 			return nil, &AppError{400, "Изображение не должно превышать 10 МБ"}
+		}
+		if err := checkChatImageLimit(ctx, s.rdb, senderID); err != nil {
+			return nil, err
+		}
+		name, ct, cleanBytes, err := imgutil.StripMetadataToBytesFromDataURL(content)
+		if err != nil {
+			return nil, &AppError{400, "Некорректное изображение"}
+		}
+		if s.s3 != nil {
+			if url, err := s.s3.Upload(ctx, "chat", name, ct, cleanBytes); err == nil {
+				content = url
+			} else {
+				cleaned, err := imgutil.StripMetadataFromDataURL(content)
+				if err != nil {
+					return nil, &AppError{400, "Некорректное изображение"}
+				}
+				content = cleaned
+			}
+		} else {
+			cleaned, err := imgutil.StripMetadataFromDataURL(content)
+			if err != nil {
+				return nil, &AppError{400, "Некорректное изображение"}
+			}
+			content = cleaned
 		}
 	} else if utf8.RuneCountInString(content) > 2000 {
 		return nil, &AppError{400, "Сообщение не должно превышать 2000 символов"}
@@ -347,6 +381,9 @@ func (s *ChatService) SendMessage(ctx context.Context, chatID, senderID int32, c
 	}
 	if err != nil {
 		return nil, err
+	}
+	if isImage {
+		recordChatImageSent(ctx, s.rdb, senderID)
 	}
 
 	s.sendAsyncChatMessageNotification(chatID, senderID, senderName, content)
@@ -400,6 +437,11 @@ func (s *ChatService) sendAsyncChatMessageNotification(chatID, senderID int32, s
 		if baseUrl == "" {
 			baseUrl = "http://localhost:3000"
 		}
+		emailContent := content
+		if strings.HasPrefix(emailContent, "data:image/") ||
+			(strings.HasPrefix(emailContent, "http") && strings.Contains(emailContent, "/chat/")) {
+			emailContent = "📷 Изображение"
+		}
 		body := fmt.Sprintf(`
 			<div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
 				<h2 style="color: #2563eb;">Новое сообщение в чате</h2>
@@ -414,7 +456,7 @@ func (s *ChatService) sendAsyncChatMessageNotification(chatID, senderID int32, s
 					</a>
 				</p>
 			</div>
-		`, recipient.FullName, senderName, productTitle, content, baseUrl, chatID)
+		`, recipient.FullName, senderName, productTitle, emailContent, baseUrl, chatID)
 
 		_ = mail.SendHTMLSmart(
 			s.cfg.SMTPHost, s.cfg.SMTPPort, s.cfg.SMTPUser, s.cfg.SMTPPassword,

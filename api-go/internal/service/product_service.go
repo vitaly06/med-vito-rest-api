@@ -333,6 +333,15 @@ func (s *ProductService) CreateProduct(ctx context.Context, userID int32, name, 
 	if err := s.prod.ValidateTypeFieldIDs(ctx, fieldIDs); err != nil {
 		return nil, &AppError{400, err.Error()}
 	}
+	if typePtr != nil && len(fieldIDs) > 0 {
+		badNames, err := s.prod.TypeFieldsBelongToType(ctx, *typePtr, fieldIDs)
+		if err != nil {
+			return nil, err
+		}
+		if len(badNames) > 0 {
+			return nil, &AppError{400, fmt.Sprintf("Поля %s не принадлежат выбранному типу товара", strings.Join(badNames, ", "))}
+		}
+	}
 
 	var urls []string
 	for _, f := range files {
@@ -512,6 +521,14 @@ func (s *ProductService) CreateDraft(ctx context.Context, userID int32, name, pr
 	if len(draftFieldIDs) > 0 {
 		if err := s.prod.ValidateTypeFieldIDs(ctx, draftFieldIDs); err != nil {
 			intMap = make(map[int32]string)
+		} else if typePtr != nil {
+			if allowed, err := s.prod.FilterTypeFieldIDsByType(ctx, *typePtr, draftFieldIDs); err == nil {
+				for fid := range intMap {
+					if _, ok := allowed[fid]; !ok {
+						delete(intMap, fid)
+					}
+				}
+			}
 		}
 	}
 	var vptr *string

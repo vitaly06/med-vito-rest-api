@@ -181,7 +181,27 @@ func (s *BannerService) Toggle(ctx context.Context, id int32, requesterID int32,
 	} else if existing.ModerateState == "APPROVED" || existing.ModerateState == "MODERATE" {
 		newStatus = "DENIDED"
 	}
-	return s.repo.Update(ctx, id, nil, nil, nil, nil, &newStatus)
+	row, err := s.repo.Update(ctx, id, nil, nil, nil, nil, &newStatus)
+	if err != nil {
+		return nil, err
+	}
+	if s.support != nil && existing.UserID > 0 {
+		var msg string
+		switch newStatus {
+		case "APPROVED":
+			msg = fmt.Sprintf("✅ Ваш баннер «%s» активирован.", existing.Name)
+		case "MODERATE":
+			msg = fmt.Sprintf("🕒 Ваш баннер «%s» отправлен на модерацию.", existing.Name)
+		default:
+			if isAdmin && existing.UserID != requesterID {
+				msg = fmt.Sprintf("⚠️ Ваш баннер «%s» снят с публикации администратором.", existing.Name)
+			} else {
+				msg = fmt.Sprintf("📢 Ваш баннер «%s» снят с публикации.", existing.Name)
+			}
+		}
+		go s.support.NotifyUserBilling(context.Background(), existing.UserID, msg)
+	}
+	return row, nil
 }
 
 func (s *BannerService) Remove(ctx context.Context, id int32, requesterID int32, isAdmin bool) (map[string]string, error) {
@@ -204,6 +224,15 @@ func (s *BannerService) Remove(ctx context.Context, id int32, requesterID int32,
 			return nil, &AppError{404, "Баннер с ID " + strconv.Itoa(int(id)) + " не найден"}
 		}
 		return nil, err
+	}
+	if s.support != nil && b.UserID > 0 {
+		var msg string
+		if isAdmin && b.UserID != requesterID {
+			msg = fmt.Sprintf("⚠️ Ваш баннер «%s» был удалён администратором.", b.Name)
+		} else {
+			msg = fmt.Sprintf("🗑️ Ваш баннер «%s» удалён.", b.Name)
+		}
+		go s.support.NotifyUserBilling(context.Background(), b.UserID, msg)
 	}
 	return map[string]string{"message": "Баннер успешно удалён"}, nil
 }

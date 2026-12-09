@@ -102,6 +102,15 @@ func (r *ProductPG) ReviewAppeal(ctx context.Context, appealID int64, reviewerID
 	return err
 }
 
+func (r *ProductPG) GetAppealInfo(ctx context.Context, appealID int64) (userID int32, productID int32, productName string, err error) {
+	err = r.pool.QueryRow(ctx, `
+		SELECT a."userId", a."productId", COALESCE(p.name, '')
+		FROM "ModerationAppeal" a
+		LEFT JOIN "Product" p ON p.id = a."productId"
+		WHERE a.id = $1`, appealID).Scan(&userID, &productID, &productName)
+	return
+}
+
 func (r *ProductPG) ModerationSummary(ctx context.Context, days int) (denied, approvedAI, appealsOpen int64, err error) {
 	if days <= 0 {
 		days = 30

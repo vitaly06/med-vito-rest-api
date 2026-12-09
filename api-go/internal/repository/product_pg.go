@@ -591,6 +591,35 @@ func (r *ProductPG) UpsertProductFieldValue(ctx context.Context, productID, fiel
 	return err
 }
 
+func (r *ProductPG) DeleteMismatchedProductFieldValues(ctx context.Context, productID, typeID int32) error {
+	const q = `
+		DELETE FROM "ProductFieldValue" pfv
+		USING "TypeField" tf
+		WHERE pfv."fieldId" = tf.id AND pfv."productId" = $1 AND tf."typeId" <> $2`
+	_, err := r.pool.Exec(ctx, q, productID, typeID)
+	return err
+}
+
+func (r *ProductPG) FilterTypeFieldIDsByType(ctx context.Context, typeID int32, fieldIDs []int32) (map[int32]struct{}, error) {
+	allowed := make(map[int32]struct{})
+	if len(fieldIDs) == 0 {
+		return allowed, nil
+	}
+	rows, err := r.pool.Query(ctx, `SELECT id FROM "TypeField" WHERE id = ANY($1::int[]) AND "typeId" = $2`, fieldIDs, typeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int32
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		allowed[id] = struct{}{}
+	}
+	return allowed, rows.Err()
+}
+
 func (r *ProductPG) CategoryIDBySlug(ctx context.Context, slug string) (*int32, error) {
 	var id int32
 	err := r.pool.QueryRow(ctx, `SELECT id FROM "Category" WHERE slug = $1`, slug).Scan(&id)

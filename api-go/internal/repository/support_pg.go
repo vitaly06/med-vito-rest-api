@@ -494,8 +494,8 @@ func (r *SupportPG) FirstStaffUserID(ctx context.Context) (int32, error) {
 	err := r.pool.QueryRow(ctx, `
 		SELECT u.id FROM "User" u
 		JOIN "Role" r ON r.id = u."roleId"
-		WHERE r.name IN ('ADMIN', 'SUPERADMIN', 'SENIOR_MODERATOR')
-		ORDER BY u.id
+		WHERE r.name IN ('SUPERADMIN', 'ADMIN', 'SENIOR_MODERATOR', 'MODERATOR')
+		ORDER BY CASE r.name WHEN 'SUPERADMIN' THEN 1 WHEN 'ADMIN' THEN 2 WHEN 'SENIOR_MODERATOR' THEN 3 ELSE 4 END, u.id
 		LIMIT 1`).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrSupportTicketNotFound
