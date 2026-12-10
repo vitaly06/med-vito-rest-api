@@ -45,6 +45,13 @@ type Config struct {
 	S3SecretKey  string
 	S3PublicBase string
 
+	TimewebS3Endpoint      string
+	TimewebS3Region        string
+	TimewebS3Bucket        string
+	TimewebS3AccessKey     string
+	TimewebS3SecretKey     string
+	TimewebS3RetentionDays int
+
 	TinkoffTerminalKey string
 	TinkoffSecretKey   string
 
@@ -236,6 +243,13 @@ func Load() Config {
 		tidScope = "openid email phone profile"
 	}
 
+	twRetention := 30
+	if v := strings.TrimSpace(os.Getenv("TIMEWEB_S3_RETENTION_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			twRetention = n
+		}
+	}
+
 	return Config{
 		Port:        p,
 		DatabaseURL: os.Getenv("DATABASE_URL"),
@@ -273,6 +287,13 @@ func Load() Config {
 		S3AccessKey:  os.Getenv("S3_ACCESS_KEY"),
 		S3SecretKey:  os.Getenv("S3_SECRET_KEY"),
 		S3PublicBase: firstNonEmpty(os.Getenv("S3_PUBLIC_BASE"), os.Getenv("S3_ENDPOINT")),
+
+		TimewebS3Endpoint:      firstNonEmpty(os.Getenv("TIMEWEB_S3_ENDPOINT"), "https://s3.twcstorage.ru"),
+		TimewebS3Region:        firstNonEmpty(os.Getenv("TIMEWEB_S3_REGION"), "ru-1"),
+		TimewebS3Bucket:        strings.TrimSpace(os.Getenv("TIMEWEB_S3_BUCKET_NAME")),
+		TimewebS3AccessKey:     strings.TrimSpace(os.Getenv("TIMEWEB_S3_ACCESS_KEY")),
+		TimewebS3SecretKey:     strings.TrimSpace(os.Getenv("TIMEWEB_S3_SECRET_KEY")),
+		TimewebS3RetentionDays: twRetention,
 
 		TinkoffTerminalKey: strings.TrimSpace(os.Getenv("TINKOFF_TERMINAL_KEY")),
 		TinkoffSecretKey:   strings.TrimSpace(os.Getenv("TINKOFF_SECRET_KEY")),

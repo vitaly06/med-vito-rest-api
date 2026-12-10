@@ -91,6 +91,14 @@ func main() {
 	var s3c *s3client.Client
 	if sc, err := s3client.New(cfg.S3Endpoint, cfg.S3Region, cfg.S3Bucket, cfg.S3AccessKey, cfg.S3SecretKey, cfg.S3PublicBase); err == nil {
 		s3c = sc
+		if cfg.TimewebS3Bucket != "" && cfg.TimewebS3AccessKey != "" && cfg.TimewebS3SecretKey != "" {
+			if twc, twErr := s3client.New(cfg.TimewebS3Endpoint, cfg.TimewebS3Region, cfg.TimewebS3Bucket, cfg.TimewebS3AccessKey, cfg.TimewebS3SecretKey, cfg.TimewebS3Endpoint); twErr == nil {
+				s3c.SetBackup(twc, cfg.TimewebS3RetentionDays)
+				s3c.StartBackupSyncAndCleanupWorker(ctx)
+			} else {
+				log.Printf("Timeweb S3 backup: %v", twErr)
+			}
+		}
 	} else {
 		log.Printf("S3: %v (загрузка аватара отключена)", err)
 	}

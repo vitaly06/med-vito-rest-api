@@ -237,6 +237,8 @@ func (r *UserPG) ListUsersAdmin(ctx context.Context) ([]UserAdminRow, error) {
 		FROM "User" u
 		LEFT JOIN "Role" r ON r."id" = u."roleId"
 		LEFT JOIN "Product" p ON p."userId" = u."id"
+		WHERE COALESCE(u.email, '') NOT LIKE 'guest\_%@guest.local' ESCAPE '\'
+		  AND COALESCE(u."phoneNumber", '') NOT LIKE 'GUEST\_%' ESCAPE '\'
 		GROUP BY u."id", u."createdAt", r."name"`
 	rows, err := r.pool.Query(ctx, q)
 	if err != nil {
