@@ -713,3 +713,56 @@ func (r *UserPG) SetUserRoleByName(ctx context.Context, userID int32, roleName s
 	}
 	return nil
 }
+
+type UserSessionRow struct {
+	SID                 string
+	UserID              int32
+	AuthProvider        string
+	RequireVKOnboarding bool
+	ExpiresAt           time.Time
+}
+
+func (r *UserPG) SaveUserSession(ctx context.Context, row UserSessionRow) error {
+	const q = `
+		INSERT INTO "UserSession" ("sid", "userId", "authProvider", "requireVkOnboarding", "expiresAt", "createdAt", "updatedAt")
+		VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
+		ON CONFLICT ("sid") DO UPDATE SET
+			"userId" = EXCLUDED."userId",
+			"authProvider" = EXCLUDED."authProvider",
+			"requireVkOnboarding" = EXCLUDED."requireVkOnboarding",
+			"expiresAt" = EXCLUDED."expiresAt",
+			"updatedAt" = NOW()`
+	_, err := r.pool.Exec(ctx, q, row.SID, row.UserID, row.AuthProvider, row.RequireVKOnboarding, row.ExpiresAt)
+	return err
+}
+
+func (r *UserPG) FindUserSession(ctx context.Context, sid string) (*UserSessionRow, error) {
+	const q = `
+		SELECT "sid", "userId", "authProvider", "requireVkOnboarding", "expiresAt"
+		FROM "UserSession"
+		WHERE "sid" = $1 AND "expiresAt" > NOW()`
+	var row UserSessionRow
+	err := r.pool.QueryRow(ctx, q, sid).Scan(&row.SID, &row.UserID, &row.AuthProvider, &row.RequireVKOnboarding, &row.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *UserPG) TouchUserSession(ctx context.Context, sid string, expiresAt time.Time) error {
+	_, err := r.pool.Exec(ctx, `UPDATE "UserSession" SET "expiresAt" = $2, "updatedAt" = NOW() WHERE "sid" = $1`, sid, expiresAt)
+	return err
+}
+
+func (r *UserPG) DeleteUserSession(ctx context.Context, sid string) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM "UserSession" WHERE "sid" = $1`, sid)
+	return err
+}
+
+func (r *UserPG) DeleteUserSessionsByUserID(ctx context.Context, userID int32) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM "UserSession" WHERE "userId" = $1`, userID)
+	return err
+}

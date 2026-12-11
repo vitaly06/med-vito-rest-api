@@ -230,8 +230,7 @@ func (s *AuthService) VerifyMobileCode(ctx context.Context, code string) (*signI
 	}
 	sid := generateSessionID()
 	sp := sessionPayload{UserID: u.ID, Email: u.Email, ProfileType: u.ProfileType, AuthProvider: "password"}
-	b, _ := json.Marshal(sp)
-	if err := s.rdb.Set(ctx, sessionKeyPrefix+sid, b, sessionTTL).Err(); err != nil {
+	if err := s.saveSession(ctx, sid, sp); err != nil {
 		return nil, "", err
 	}
 
@@ -262,8 +261,7 @@ func (s *AuthService) SignIn(ctx context.Context, login, password string) (*sign
 	}
 	sid := generateSessionID()
 	sp := sessionPayload{UserID: u.ID, Email: u.Email, ProfileType: u.ProfileType, AuthProvider: "password"}
-	b, _ := json.Marshal(sp)
-	if err := s.rdb.Set(ctx, sessionKeyPrefix+sid, b, sessionTTL).Err(); err != nil {
+	if err := s.saveSession(ctx, sid, sp); err != nil {
 		return nil, "", err
 	}
 	photo := ResolveUserPhoto(s.cfg.BaseURL, u.Photo)
@@ -372,8 +370,7 @@ func (s *AuthService) SignInWithTID(ctx context.Context, code, state string) (*s
 		ProfileType:  user.ProfileType,
 		AuthProvider: "tbank",
 	}
-	b, _ := json.Marshal(sp)
-	if err := s.rdb.Set(ctx, sessionKeyPrefix+sid, b, sessionTTL).Err(); err != nil {
+	if err := s.saveSession(ctx, sid, sp); err != nil {
 		return nil, "", err
 	}
 
@@ -535,8 +532,7 @@ func (s *AuthService) SignInWithVK(ctx context.Context, code, state, deviceID st
 		AuthProvider:        "vk",
 		RequireVKOnboarding: IsVKOnboardingRequired(user, true),
 	}
-	b, _ := json.Marshal(sp)
-	if err := s.rdb.Set(ctx, sessionKeyPrefix+sid, b, sessionTTL).Err(); err != nil {
+	if err := s.saveSession(ctx, sid, sp); err != nil {
 		return nil, "", err
 	}
 
@@ -565,8 +561,7 @@ func (s *AuthService) CreateSessionForUserID(ctx context.Context, userID int32) 
 	}
 	sid := generateSessionID()
 	sp := sessionPayload{UserID: u.ID, Email: u.Email, ProfileType: u.ProfileType, AuthProvider: "password"}
-	b, _ := json.Marshal(sp)
-	if err := s.rdb.Set(ctx, sessionKeyPrefix+sid, b, sessionTTL).Err(); err != nil {
+	if err := s.saveSession(ctx, sid, sp); err != nil {
 		return "", err
 	}
 	return sid, nil
@@ -857,9 +852,26 @@ func inferOAuthIdentityFromUser(u *domain.UserEntity) (provider, externalID stri
 	return "", "", false
 }
 
+func (s *AuthService) saveSession(ctx context.Context, sid string, sp sessionPayload) error {
+	b, _ := json.Marshal(sp)
+	redisErr := s.rdb.Set(ctx, sessionKeyPrefix+sid, b, sessionTTL).Err()
+	dbErr := s.users.SaveUserSession(ctx, repository.UserSessionRow{
+		SID:                 sid,
+		UserID:              sp.UserID,
+		AuthProvider:        sp.AuthProvider,
+		RequireVKOnboarding: sp.RequireVKOnboarding,
+		ExpiresAt:           time.Now().UTC().Add(sessionTTL),
+	})
+	if redisErr != nil && dbErr != nil {
+		return redisErr
+	}
+	return nil
+}
+
 func (s *AuthService) Logout(ctx context.Context, sessionID string) error {
 	if sessionID != "" {
 		_ = s.rdb.Del(ctx, sessionKeyPrefix+sessionID).Err()
+		_ = s.users.DeleteUserSession(ctx, sessionID)
 	}
 	return nil
 }
@@ -868,17 +880,30 @@ func (s *AuthService) UserFromSession(ctx context.Context, sessionID string) (*d
 	if sessionID == "" {
 		return nil, nil
 	}
-	raw, err := s.rdb.Get(ctx, sessionKeyPrefix+sessionID).Bytes()
-	if err == redis.Nil || len(raw) == 0 {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var sp sessionPayload
-	if err := json.Unmarshal(raw, &sp); err != nil {
-		return nil, nil
+	raw, err := s.rdb.Get(ctx, sessionKeyPrefix+sessionID).Bytes()
+	if err == nil && len(raw) > 0 {
+		if json.Unmarshal(raw, &sp) != nil {
+			return nil, nil
+		}
+	} else {
+		row, dbErr := s.users.FindUserSession(ctx, sessionID)
+		if dbErr != nil {
+			if errors.Is(dbErr, repository.ErrNotFound) {
+				return nil, nil
+			}
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return nil, err
+			}
+			return nil, dbErr
+		}
+		sp = sessionPayload{
+			UserID:              row.UserID,
+			AuthProvider:        row.AuthProvider,
+			RequireVKOnboarding: row.RequireVKOnboarding,
+		}
 	}
+
 	u, err := s.users.FindUserByID(ctx, sp.UserID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
@@ -886,8 +911,12 @@ func (s *AuthService) UserFromSession(ctx context.Context, sessionID string) (*d
 		}
 		return nil, err
 	}
-	// Продлеваем жизнь активной сессии
-	_ = s.rdb.Expire(ctx, sessionKeyPrefix+sessionID, sessionTTL).Err()
+	// Продлеваем жизнь активной сессии в Redis и PostgreSQL
+	sp.Email = u.Email
+	sp.ProfileType = u.ProfileType
+	b, _ := json.Marshal(sp)
+	_ = s.rdb.Set(ctx, sessionKeyPrefix+sessionID, b, sessionTTL).Err()
+	_ = s.users.TouchUserSession(ctx, sessionID, time.Now().UTC().Add(sessionTTL))
 	return u, nil
 }
 
@@ -2142,8 +2171,7 @@ func (s *AuthService) SignInWithYandex(ctx context.Context, code, state string) 
 		AuthProvider:            "yandex",
 		RequireYandexOnboarding: requireYandexOnboarding,
 	}
-	b, _ := json.Marshal(sp)
-	if err := s.rdb.Set(ctx, sessionKeyPrefix+sid, b, sessionTTL).Err(); err != nil {
+	if err := s.saveSession(ctx, sid, sp); err != nil {
 		return nil, err
 	}
 

@@ -132,6 +132,7 @@ func (s *UserService) ToggleBanned(ctx context.Context, id int32) (fiberMap, err
 }
 
 func (s *UserService) revokeUserSessions(ctx context.Context, userID int32) {
+	_ = s.users.DeleteUserSessionsByUserID(ctx, userID)
 	if s.rdb == nil {
 		return
 	}

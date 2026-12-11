@@ -175,8 +175,7 @@ func (s *AuthService) YandexRegistrationVerifyCode(ctx context.Context, ticket, 
 		ProfileType:  user.ProfileType,
 		AuthProvider: "yandex",
 	}
-	b, _ := json.Marshal(sp)
-	if err := s.rdb.Set(ctx, sessionKeyPrefix+sid, b, sessionTTL).Err(); err != nil {
+	if err := s.saveSession(ctx, sid, sp); err != nil {
 		return nil, "", err
 	}
 
