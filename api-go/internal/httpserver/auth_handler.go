@@ -338,7 +338,15 @@ func RegisterAuthRoutes(app fiber.Router, cfg config.Config, auth *service.AuthS
 		return c.JSON(fiber.Map{"message": "Телефон подтвержден"})
 	})
 
-	g.Get("/me", middleware.RequireSession(auth), func(c *fiber.Ctx) error {
+	clearInvalidMeCookie := func(c *fiber.Ctx) error {
+		err := c.Next()
+		if c.Response().StatusCode() == fiber.StatusUnauthorized {
+			clearSessionCookies(c, cfg)
+		}
+		return err
+	}
+
+	g.Get("/me", clearInvalidMeCookie, middleware.RequireSession(auth), func(c *fiber.Ctx) error {
 		u := middleware.UserFromLocals(c)
 		sid := middleware.GetSessionID(c)
 		if sid != "" {
