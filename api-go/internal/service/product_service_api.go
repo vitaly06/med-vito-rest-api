@@ -53,7 +53,40 @@ func (s *ProductService) DeleteProduct(ctx context.Context, productID, userID in
 	return map[string]any{"message": "Товар успешно удалён"}, nil
 }
 
-func (s *ProductService) UpdateProduct(ctx context.Context, productID, userID int32, name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON string, files []UploadedFile) (map[string]any, error) {
+// UpdateImagesOptions управляет сохранением/удалением существующих фото при PATCH товара.
+type UpdateImagesOptions struct {
+	Existing     []string
+	HasExisting  bool
+	MainNewFirst bool
+}
+
+func filterKeptExistingImages(dbImages, requested []string, baseURL string) []string {
+	allowed := make(map[string]string, len(dbImages))
+	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	for _, raw := range dbImages {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		allowed[t] = raw
+		if trimmedBase != "" && strings.HasPrefix(t, "/") {
+			allowed[trimmedBase+t] = raw
+		}
+	}
+	kept := make([]string, 0, len(requested))
+	for _, req := range requested {
+		t := strings.TrimSpace(req)
+		if t == "" {
+			continue
+		}
+		if orig, ok := allowed[t]; ok {
+			kept = append(kept, orig)
+		}
+	}
+	return kept
+}
+
+func (s *ProductService) UpdateProduct(ctx context.Context, productID, userID int32, name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON string, files []UploadedFile, imgOpts UpdateImagesOptions) (map[string]any, error) {
 	if s.s3 == nil && len(files) > 0 {
 		return nil, &AppError{500, "S3 не настроен"}
 	}
@@ -190,10 +223,15 @@ func (s *ProductService) UpdateProduct(ctx context.Context, productID, userID in
 		vidPtr = &v
 	}
 
-	totalImagesCount := len(existingImages) + len(files)
+	keptExisting := existingImages
+	if imgOpts.HasExisting {
+		keptExisting = filterKeptExistingImages(existingImages, imgOpts.Existing, s.cfg.BaseURL)
+	}
+
+	totalImagesCount := len(keptExisting) + len(files)
 	effectiveDesc := description
 	if descPtr == nil {
-	effectiveDesc = currentDesc
+		effectiveDesc = currentDesc
 	}
 
 	if totalImagesCount > paidMaxImages {
@@ -233,8 +271,16 @@ func (s *ProductService) UpdateProduct(ctx context.Context, productID, userID in
 		newImages = append(newImages, u)
 	}
 	var imgsArg []string
-	if len(newImages) > 0 {
-		imgsArg = append(append([]string{}, existingImages...), newImages...)
+	if imgOpts.HasExisting || len(newImages) > 0 {
+		imgsArg = make([]string, 0, len(keptExisting)+len(newImages))
+		if imgOpts.MainNewFirst && len(newImages) > 0 {
+			imgsArg = append(imgsArg, newImages[0])
+			imgsArg = append(imgsArg, keptExisting...)
+			imgsArg = append(imgsArg, newImages[1:]...)
+		} else {
+			imgsArg = append(imgsArg, keptExisting...)
+			imgsArg = append(imgsArg, newImages...)
+		}
 	}
 
 	if err := s.prod.UpdateProductTx(ctx, productID, userID, namePtr, pricePtr, quantityPtr, statePtr, descPtr, addrPtr, categoryIDPtr, subCategoryIDPtr, typeIDPtr, vidPtr, imgsArg, setPaidExtraPhotos, setPaidExtraDesc, extraCost); err != nil {
@@ -622,14 +668,14 @@ func (s *ProductService) GetProductCard(ctx context.Context, productID int32, vi
 			}
 			return map[string]any{"id": *card.TypeID, "name": card.TypeName, "slug": card.TypeSlug}
 		}(),
-		"fieldValues":     fvArr,
-		"isFavorited":     fav,
-		"seller":          seller,
-		"hasPromotion":    hasPromo,
-		"isPaid":          hasPromo,
-		"promotionLevel":  card.PromotionLevel,
-		"promotionName":   card.PromotionName,
-		"viewsCount":      card.ViewsCount,
+		"fieldValues":        fvArr,
+		"isFavorited":        fav,
+		"seller":             seller,
+		"hasPromotion":       hasPromo,
+		"isPaid":             hasPromo,
+		"promotionLevel":     card.PromotionLevel,
+		"promotionName":      card.PromotionName,
+		"viewsCount":         card.ViewsCount,
 		"todayViewsCount":    card.TodayViewsCount,
 		"hasPaidExtraPhotos": card.HasPaidExtraPhotos,
 		"hasPaidExtraDesc":   card.HasPaidExtraDesc,

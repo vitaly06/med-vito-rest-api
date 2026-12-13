@@ -164,17 +164,18 @@ func parseCreateDraftInputs(c *fiber.Ctx) (
 	return name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, fieldJSON, videoStr, nil, nil
 }
 
-// parseUpdateProductInputs — PATCH товара: поддерживает категории и typeId.
+// parseUpdateProductInputs — PATCH товара: поддерживает категории, typeId и existingImages.
 func parseUpdateProductInputs(c *fiber.Ctx) (
 	name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON string,
 	files []service.UploadedFile,
+	imgOpts service.UpdateImagesOptions,
 	err error,
 ) {
 	ct := strings.ToLower(c.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		form, err := c.MultipartForm()
 		if err != nil {
-			return "", "", "", "", "", "", "", "", "", "", "", nil, err
+			return "", "", "", "", "", "", "", "", "", "", "", nil, imgOpts, err
 		}
 		name = multipartFirst(form, "name")
 		priceStr = multipartFirst(form, "price")
@@ -187,17 +188,31 @@ func parseUpdateProductInputs(c *fiber.Ctx) (
 		typeStr = multipartFirst(form, "typeId", "typeld")
 		videoStr = multipartFirst(form, "videoUrl")
 		fieldJSON = multipartFirst(form, "fieldValues")
+		if rawVals, hasExisting := form.Value["existingImages"]; hasExisting {
+			imgOpts.HasExisting = true
+			if len(rawVals) > 0 {
+				raw := strings.TrimSpace(rawVals[0])
+				if raw != "" {
+					var arr []string
+					if uErr := json.Unmarshal([]byte(raw), &arr); uErr != nil {
+						return "", "", "", "", "", "", "", "", "", "", "", nil, imgOpts, fmt.Errorf("некорректный формат existingImages")
+					}
+					imgOpts.Existing = arr
+				}
+			}
+		}
+		imgOpts.MainNewFirst = strings.EqualFold(strings.TrimSpace(multipartFirst(form, "mainImagePosition")), "new")
 		files, err = readImageFilesFromMultipart(form, "images", maxProductImages)
-		return name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON, files, err
+		return name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON, files, imgOpts, err
 	}
 	if strings.Contains(ct, "application/json") {
 		raw := bytes.TrimSpace(c.Body())
 		if len(raw) == 0 {
-			return "", "", "", "", "", "", "", "", "", "", "", nil, nil
+			return "", "", "", "", "", "", "", "", "", "", "", nil, imgOpts, nil
 		}
 		var body map[string]any
 		if err := json.Unmarshal(raw, &body); err != nil {
-			return "", "", "", "", "", "", "", "", "", "", "", nil, err
+			return "", "", "", "", "", "", "", "", "", "", "", nil, imgOpts, err
 		}
 		fv := ""
 		if fvRaw, ok := body["fieldValues"]; ok {
@@ -205,6 +220,26 @@ func parseUpdateProductInputs(c *fiber.Ctx) (
 				fv = strings.TrimSpace(string(b))
 			}
 		}
+		if rawExisting, hasExisting := body["existingImages"]; hasExisting {
+			imgOpts.HasExisting = true
+			switch v := rawExisting.(type) {
+			case []any:
+				for _, item := range v {
+					if s, ok := item.(string); ok {
+						imgOpts.Existing = append(imgOpts.Existing, s)
+					}
+				}
+			case string:
+				if s := strings.TrimSpace(v); s != "" {
+					var arr []string
+					if uErr := json.Unmarshal([]byte(s), &arr); uErr != nil {
+						return "", "", "", "", "", "", "", "", "", "", "", nil, imgOpts, fmt.Errorf("некорректный формат existingImages")
+					}
+					imgOpts.Existing = arr
+				}
+			}
+		}
+		imgOpts.MainNewFirst = strings.EqualFold(strings.TrimSpace(scalarToString(body["mainImagePosition"])), "new")
 		sub := scalarToString(body["subcategoryId"])
 		if sub == "" {
 			sub = scalarToString(body["subCategoryId"])
@@ -227,6 +262,7 @@ func parseUpdateProductInputs(c *fiber.Ctx) (
 			scalarToString(body["videoUrl"]),
 			fv,
 			nil,
+			imgOpts,
 			nil
 	}
 	name = c.FormValue("name")
@@ -246,7 +282,7 @@ func parseUpdateProductInputs(c *fiber.Ctx) (
 	}
 	videoStr = c.FormValue("videoUrl")
 	fieldJSON = c.FormValue("fieldValues")
-	return name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON, nil, nil
+	return name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON, nil, imgOpts, nil
 }
 
 func collectImageFiles(c *fiber.Ctx, field string, max int) ([]service.UploadedFile, error) {
@@ -649,12 +685,12 @@ func RegisterProductRoutes(app fiber.Router, p *service.ProductService, auth *se
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Некорректный id"})
 		}
 		me := authmw.UserFromLocals(c)
-		name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON, files, err := parseUpdateProductInputs(c)
+		name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON, files, imgOpts, err := parseUpdateProductInputs(c)
 		if err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Товар: " + err.Error()})
 		}
 		out, err := p.UpdateProduct(c.UserContext(), int32(id), me.ID,
-			name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON, files)
+			name, priceStr, quantityStr, state, description, address, categoryStr, subStr, typeStr, videoStr, fieldJSON, files, imgOpts)
 		if err != nil {
 			return writeAppError(c, err)
 		}
