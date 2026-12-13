@@ -268,6 +268,46 @@ func RegisterDealRoutes(app fiber.Router, deals *service.DealService, auth *serv
 		}
 		return c.JSON(out)
 	})
+
+	app.Get("/admin/deals/:id/cdek-qr", mod, func(c *fiber.Ctx) error {
+		id, err := parseDealID(c)
+		if err != nil {
+			return err
+		}
+		out, err := deals.AdminGetDealCDEKQR(c.UserContext(), id)
+		if err != nil {
+			return writeAppError(c, err)
+		}
+		return c.JSON(out)
+	})
+
+	app.Get("/admin/deals/:id/cdek-barcode-pdf", mod, func(c *fiber.Ctx) error {
+		id, err := parseDealID(c)
+		if err != nil {
+			return err
+		}
+		pdfBytes, err := deals.AdminGetDealCDEKPrintPDF(c.UserContext(), id, "barcode")
+		if err != nil {
+			return writeAppError(c, err)
+		}
+		c.Set(fiber.HeaderContentType, "application/pdf")
+		c.Set(fiber.HeaderContentDisposition, "inline; filename=\"barcode.pdf\"")
+		return c.Send(pdfBytes)
+	})
+
+	app.Get("/admin/deals/:id/cdek-waybill-pdf", mod, func(c *fiber.Ctx) error {
+		id, err := parseDealID(c)
+		if err != nil {
+			return err
+		}
+		pdfBytes, err := deals.AdminGetDealCDEKPrintPDF(c.UserContext(), id, "waybill")
+		if err != nil {
+			return writeAppError(c, err)
+		}
+		c.Set(fiber.HeaderContentType, "application/pdf")
+		c.Set(fiber.HeaderContentDisposition, "inline; filename=\"waybill.pdf\"")
+		return c.Send(pdfBytes)
+	})
 }
 
 func parseDealID(c *fiber.Ctx) (int32, error) {

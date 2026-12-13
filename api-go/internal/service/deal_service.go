@@ -770,11 +770,7 @@ func (s *DealService) GetDeal(ctx context.Context, userID, dealID int32) (map[st
 	return s.formatDeal(*deal), nil
 }
 
-func (s *DealService) GetDealCDEKQR(ctx context.Context, userID, dealID int32) (map[string]any, error) {
-	deal, err := s.getUserDeal(ctx, dealID, userID, "participant")
-	if err != nil {
-		return nil, err
-	}
+func (s *DealService) buildDealCDEKQR(ctx context.Context, deal *repository.DealRow, pdfPrefix string) (map[string]any, error) {
 	deal = s.refreshDealFromCDEK(ctx, deal)
 	if deal.CDEKOrderUUID == nil || strings.TrimSpace(*deal.CDEKOrderUUID) == "" {
 		return nil, &AppError{404, "Для сделки еще не сохранен orderUuid CDEK"}
@@ -785,8 +781,8 @@ func (s *DealService) GetDealCDEKQR(ctx context.Context, userID, dealID int32) (
 	qrData, qrURL := s.cdek.QRByOrderUUID(ctx, *deal.CDEKOrderUUID)
 	trackPending := deal.CDEKTrackNumber == nil || strings.TrimSpace(*deal.CDEKTrackNumber) == ""
 
-	barcodePdfUrl := fmt.Sprintf("/deals/%d/cdek-barcode-pdf", deal.ID)
-	waybillPdfUrl := fmt.Sprintf("/deals/%d/cdek-waybill-pdf", deal.ID)
+	barcodePdfUrl := fmt.Sprintf("%s/%d/cdek-barcode-pdf", pdfPrefix, deal.ID)
+	waybillPdfUrl := fmt.Sprintf("%s/%d/cdek-waybill-pdf", pdfPrefix, deal.ID)
 
 	return map[string]any{
 		"qrCodeData":    qrData,
@@ -800,11 +796,7 @@ func (s *DealService) GetDealCDEKQR(ctx context.Context, userID, dealID int32) (
 	}, nil
 }
 
-func (s *DealService) GetDealCDEKPrintPDF(ctx context.Context, userID, dealID int32, kind string) ([]byte, error) {
-	deal, err := s.getUserDeal(ctx, dealID, userID, "participant")
-	if err != nil {
-		return nil, err
-	}
+func (s *DealService) buildDealCDEKPrintPDF(ctx context.Context, deal *repository.DealRow, kind string) ([]byte, error) {
 	deal = s.refreshDealFromCDEK(ctx, deal)
 	if deal.CDEKOrderUUID == nil || strings.TrimSpace(*deal.CDEKOrderUUID) == "" {
 		return nil, &AppError{404, "Для сделки еще не сохранен orderUuid CDEK"}
@@ -813,6 +805,22 @@ func (s *DealService) GetDealCDEKPrintPDF(ctx context.Context, userID, dealID in
 		return nil, &AppError{400, "CDEK сервис не инициализирован"}
 	}
 	return s.cdek.GetPDFForm(ctx, kind, *deal.CDEKOrderUUID)
+}
+
+func (s *DealService) GetDealCDEKQR(ctx context.Context, userID, dealID int32) (map[string]any, error) {
+	deal, err := s.getUserDeal(ctx, dealID, userID, "participant")
+	if err != nil {
+		return nil, err
+	}
+	return s.buildDealCDEKQR(ctx, deal, "/deals")
+}
+
+func (s *DealService) GetDealCDEKPrintPDF(ctx context.Context, userID, dealID int32, kind string) ([]byte, error) {
+	deal, err := s.getUserDeal(ctx, dealID, userID, "participant")
+	if err != nil {
+		return nil, err
+	}
+	return s.buildDealCDEKPrintPDF(ctx, deal, kind)
 }
 
 func (s *DealService) MyPurchases(ctx context.Context, buyerID int32) ([]map[string]any, error) {
@@ -1230,6 +1238,28 @@ func (s *DealService) AdminGetDeal(ctx context.Context, dealID int32) (map[strin
 		return nil, err
 	}
 	return s.formatDeal(*deal), nil
+}
+
+func (s *DealService) AdminGetDealCDEKQR(ctx context.Context, dealID int32) (map[string]any, error) {
+	deal, err := s.repo.FindByID(ctx, dealID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, &AppError{404, "Сделка не найдена"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.buildDealCDEKQR(ctx, deal, "/admin/deals")
+}
+
+func (s *DealService) AdminGetDealCDEKPrintPDF(ctx context.Context, dealID int32, kind string) ([]byte, error) {
+	deal, err := s.repo.FindByID(ctx, dealID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, &AppError{404, "Сделка не найдена"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.buildDealCDEKPrintPDF(ctx, deal, kind)
 }
 
 func (s *DealService) AdminSetStatus(ctx context.Context, actorUserID, dealID int32, status string) (map[string]any, error) {
