@@ -748,6 +748,20 @@ func (s *CDEKService) QRByOrderUUID(ctx context.Context, orderUUID string) (*str
 		"printUrl",
 		"url",
 	)
+	// Ссылки вида https://api.cdek.ru/v2/print/orders/<uuid>.pdf требуют заголовок Authorization,
+	// поэтому в браузере они отдают v2_authorization_incorrect. Отдаём их только через наш прокси-PDF.
+	if url != nil {
+		low := strings.ToLower(*url)
+		if strings.Contains(low, "api.cdek.ru") || strings.Contains(low, "/v2/print/") || strings.Contains(low, "/print/orders") || strings.Contains(low, "/print/barcodes") {
+			url = nil
+		}
+	}
+	if data != nil {
+		low := strings.ToLower(*data)
+		if strings.Contains(low, "api.cdek.ru") || strings.Contains(low, "/v2/print/") {
+			data = nil
+		}
+	}
 	return data, url
 }
 
