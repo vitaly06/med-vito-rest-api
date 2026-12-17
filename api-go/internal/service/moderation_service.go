@@ -352,7 +352,7 @@ func (s *ModerationService) moderateText(ctx context.Context, name string, descr
 	)
 	userPrompt += "\n\nВажно: низкая цена сама по себе не является нарушением. Нельзя отклонять объявление только из-за цены без явных дополнительных признаков мошенничества, контактов, ссылок, предоплаты или спама."
 	payload := map[string]any{
-		"modelUri": fmt.Sprintf("gpt://%s/yandexgpt/latest", s.cfg.YandexFolderID),
+		"modelUri": textModelURI(s.cfg.YandexFolderID, s.cfg.AITextModel),
 		"completionOptions": map[string]any{
 			"stream":      false,
 			"temperature": 0.05,
@@ -421,6 +421,21 @@ func (s *ModerationService) moderateText(ctx context.Context, name string, descr
 	}
 	parsed = normalizePriceOnlyModerationDecision(parsed)
 	return &parsed, nil
+}
+
+// textModelURI собирает modelUri для текстовой модерации. По умолчанию — дешёвая yandexgpt-lite.
+func textModelURI(folderID, model string) string {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = "yandexgpt-lite/latest"
+	}
+	if strings.HasPrefix(model, "gpt://") {
+		return model
+	}
+	if !strings.Contains(model, "/") {
+		model += "/latest"
+	}
+	return fmt.Sprintf("gpt://%s/%s", folderID, model)
 }
 
 func normalizePriceOnlyModerationDecision(in TextModerationResult) TextModerationResult {

@@ -19,6 +19,7 @@ type Config struct {
 	AIModerationBatchSize    int
 	AIVisionEnabled          bool
 	AIVisionModel            string
+	AITextModel              string
 	AIVisionStrict           bool
 	YandexFolderID           string
 	YandexAPIKey             string
@@ -262,6 +263,7 @@ func Load() Config {
 		AIModerationBatchSize:    aiBatchSize,
 		AIVisionEnabled:          aiVisionEnabled,
 		AIVisionModel:            aiVisionModel,
+		AITextModel:              firstNonEmpty(strings.TrimSpace(os.Getenv("AI_TEXT_MODEL")), "yandexgpt-lite/latest"),
 		AIVisionStrict:           aiVisionStrict,
 		YandexFolderID:           strings.TrimSpace(os.Getenv("YANDEX_FOLDER_ID")),
 		YandexAPIKey:             strings.TrimSpace(os.Getenv("YANDEX_API_KEY")),
