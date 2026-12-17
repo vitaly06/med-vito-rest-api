@@ -45,6 +45,7 @@ const textSystemPrompt = `Ты — автоматический модерато
 
 
 Запрещено:
+- Запрещённые товары и незаконная деятельность: наркотики, психотропные вещества, оружие, боеприпасы, взрывчатка, алкоголь, табак/вейпы, 18+/интим-услуги, поддельные документы (отмечай fraud = VIOLATION и category = DENIED)
 - Контакты в тексте: телефон, email, ник в мессенджере (даже написанные словами: "восемь девятьсот", "собака", "тг @...")
 - Внешние ссылки (http://, t.me/, wa.me/ и т.д.)
 - Нецензурная лексика и оскорбления
@@ -56,7 +57,7 @@ const textSystemPrompt = `Ты — автоматический модерато
 ВАЖНО — цена НЕ является критерием модерации:
 - Никогда не помечай объявление как SUSPICIOUS или VIOLATION только из-за цены (низкой, высокой, нулевой).
 - Цена 1 рубль, 100 рублей или 1 000 000 рублей — не нарушение.
-- fraud = VIOLATION допустим ТОЛЬКО при наличии явных мошеннических фраз (предоплата, аванс, переводи деньги и т.д.), но НЕ из-за цены.
+- fraud = VIOLATION допустим при явных мошеннических фразах (предоплата, аванс, переводи деньги и т.д.) или при предложении запрещённых товаров, но НЕ из-за цены.
 
 
 Для каждого из 4 критериев укажи статус: OK / SUSPICIOUS / VIOLATION.
@@ -453,64 +454,85 @@ func (s *ModerationService) callOpenAICompatText(ctx context.Context, userPrompt
 		modelURI = fmt.Sprintf("gpt://%s/%s", s.cfg.YandexFolderID, model)
 	}
 
-	payload := map[string]any{
-		"model":       modelURI,
-		"max_tokens":  1200,
-		"temperature": 0.05,
-		"messages": []map[string]any{
-			{"role": "system", "content": textSystemPrompt},
-			{"role": "user", "content": userPrompt},
-		},
+	messages := []map[string]any{
+		{"role": "system", "content": textSystemPrompt},
+		{"role": "user", "content": userPrompt},
 	}
+	return s.doOpenAICompatRequest(ctx, modelURI, messages, 2048, "Text")
+}
 
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
+func (s *ModerationService) doOpenAICompatRequest(ctx context.Context, modelURI string, messages []map[string]any, maxTokens int, logTag string) (string, error) {
+	efforts := []string{"none", "low", ""}
+	var lastErr error
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, yandexVisionEndpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Api-Key "+s.cfg.YandexAPIKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-folder-id", s.cfg.YandexFolderID)
+	for idx, effort := range efforts {
+		payload := map[string]any{
+			"model":       modelURI,
+			"max_tokens":  maxTokens,
+			"temperature": 0.05,
+			"messages":    messages,
+		}
+		if effort != "" {
+			payload["reasoning_effort"] = effort
+		}
 
-	client := *s.httpClient
-	client.Timeout = visionRequestTimeout
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("transport error: %w", err)
-	}
-	defer resp.Body.Close()
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return "", err
+		}
 
-	rawBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("bad status %d body=%s", resp.StatusCode, string(rawBody))
-	}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, yandexVisionEndpoint, bytes.NewReader(body))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Authorization", "Api-Key "+s.cfg.YandexAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-folder-id", s.cfg.YandexFolderID)
 
-	var response struct {
-		Choices []struct {
-			Message struct {
-				Content          *string `json:"content"`
-				ReasoningContent *string `json:"reasoning_content"`
-			} `json:"message"`
-		} `json:"choices"`
+		client := *s.httpClient
+		client.Timeout = visionRequestTimeout
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", fmt.Errorf("transport error: %w", err)
+		}
+		rawBody, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		if resp.StatusCode == http.StatusBadRequest && idx < len(efforts)-1 {
+			lowBody := strings.ToLower(string(rawBody))
+			if strings.Contains(lowBody, "reasoning") || strings.Contains(lowBody, "effort") {
+				lastErr = fmt.Errorf("bad status 400 (effort=%s): %s", effort, string(rawBody))
+				continue
+			}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("bad status %d body=%s", resp.StatusCode, string(rawBody))
+		}
+
+		var response struct {
+			Choices []struct {
+				Message struct {
+					Content          *string `json:"content"`
+					ReasoningContent *string `json:"reasoning_content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(rawBody, &response); err != nil {
+			return "", fmt.Errorf("decode error: %w, rawBody=%s", err, string(rawBody))
+		}
+		if len(response.Choices) == 0 {
+			return "", fmt.Errorf("response missing choices: %s", string(rawBody))
+		}
+		if response.Choices[0].Message.Content != nil && strings.TrimSpace(*response.Choices[0].Message.Content) != "" {
+			return *response.Choices[0].Message.Content, nil
+		}
+		if response.Choices[0].Message.ReasoningContent != nil && strings.TrimSpace(*response.Choices[0].Message.ReasoningContent) != "" {
+			log.Printf("AI moderation worker: [%s] Content is empty, falling back to ReasoningContent", logTag)
+			return *response.Choices[0].Message.ReasoningContent, nil
+		}
+		return "", fmt.Errorf("response missing content and reasoning_content: %s", string(rawBody))
 	}
-	if err := json.Unmarshal(rawBody, &response); err != nil {
-		return "", fmt.Errorf("decode error: %w, rawBody=%s", err, string(rawBody))
-	}
-	if len(response.Choices) == 0 {
-		return "", fmt.Errorf("response missing choices: %s", string(rawBody))
-	}
-	if response.Choices[0].Message.Content != nil && strings.TrimSpace(*response.Choices[0].Message.Content) != "" {
-		return *response.Choices[0].Message.Content, nil
-	}
-	if response.Choices[0].Message.ReasoningContent != nil && strings.TrimSpace(*response.Choices[0].Message.ReasoningContent) != "" {
-		log.Printf("AI moderation worker: [Text] Content is empty, falling back to ReasoningContent")
-		return *response.Choices[0].Message.ReasoningContent, nil
-	}
-	return "", fmt.Errorf("response missing content and reasoning_content: %s", string(rawBody))
+	return "", lastErr
 }
 
 // textModelURI собирает modelUri для legacy YandexGPT моделей.
@@ -569,6 +591,7 @@ func isPriceOnlyModerationDecision(in TextModerationResult) bool {
 		"предоплат", "аванс", "перевод", "безнал", "обман", "мошенн",
 		"telegram", "whatsapp", "телефон", "email", "почт", "ссылка",
 		"http", "t.me", "wa.me", "@", "контакт", "мат", "оскорб", "спам",
+		"наркот", "оруж", "запрещ", "алкогол", "табак", "незакон", "взрыв", "интим",
 	}
 	for _, marker := range explicitViolationMarkers {
 		if strings.Contains(reason, marker) {
@@ -609,81 +632,27 @@ func (s *ModerationService) moderateImage(ctx context.Context, imageURL string) 
 		modelURI = fmt.Sprintf("gpt://%s/%s", s.cfg.YandexFolderID, visionModel)
 	}
 
-	payload := map[string]any{
-		"model":       modelURI,
-		"max_tokens":  1500,
-		"temperature": 0.05,
-		"messages": []map[string]any{
-			{
-				"role": "user",
-				"content": []map[string]any{
-					{
-						"type": "image_url",
-						"image_url": map[string]string{
-							"url": fmt.Sprintf("data:%s;base64,%s", mimeType, base64Image),
-						},
+	messages := []map[string]any{
+		{
+			"role": "user",
+			"content": []map[string]any{
+				{
+					"type": "image_url",
+					"image_url": map[string]string{
+						"url": fmt.Sprintf("data:%s;base64,%s", mimeType, base64Image),
 					},
-					{
-						"type": "text",
-						"text": visionPrompt,
-					},
+				},
+				{
+					"type": "text",
+					"text": visionPrompt,
 				},
 			},
 		},
 	}
 
-	body, err := json.Marshal(payload)
+	rawText, err := s.doOpenAICompatRequest(ctx, modelURI, messages, 1500, "Vision")
 	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, yandexVisionEndpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Api-Key "+s.cfg.YandexAPIKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-folder-id", s.cfg.YandexFolderID)
-
-	client := *s.httpClient
-	client.Timeout = visionRequestTimeout
-	resp, err := client.Do(req)
-	if err != nil {
-		log.Printf("AI moderation worker: [Vision] transport error: %v", err)
-		return fallbackVisionResult(), nil
-	}
-	defer resp.Body.Close()
-
-	rawBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		log.Printf("AI moderation worker: [Vision] bad status %d body=%s", resp.StatusCode, string(rawBody))
-		return fallbackVisionResult(), nil
-	}
-
-	var response struct {
-		Choices []struct {
-			Message struct {
-				Content          *string `json:"content"`
-				ReasoningContent *string `json:"reasoning_content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(rawBody, &response); err != nil {
-		log.Printf("AI moderation worker: [Vision] decode error: %v, rawBody=%s", err, string(rawBody))
-		return fallbackVisionResult(), nil
-	}
-	if len(response.Choices) == 0 {
-		log.Printf("AI moderation worker: [Vision] response missing choices: %s", string(rawBody))
-		return fallbackVisionResult(), nil
-	}
-
-	var rawText string
-	if response.Choices[0].Message.Content != nil && strings.TrimSpace(*response.Choices[0].Message.Content) != "" {
-		rawText = *response.Choices[0].Message.Content
-	} else if response.Choices[0].Message.ReasoningContent != nil && strings.TrimSpace(*response.Choices[0].Message.ReasoningContent) != "" {
-		log.Printf("AI moderation worker: [Vision] Content is empty, falling back to ReasoningContent")
-		rawText = *response.Choices[0].Message.ReasoningContent
-	} else {
-		log.Printf("AI moderation worker: [Vision] response missing content and reasoning_content: %s", string(rawBody))
+		log.Printf("AI moderation worker: [Vision] request error: %v", err)
 		return fallbackVisionResult(), nil
 	}
 
