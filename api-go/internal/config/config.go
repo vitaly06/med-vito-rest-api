@@ -263,7 +263,7 @@ func Load() Config {
 		AIModerationBatchSize:    aiBatchSize,
 		AIVisionEnabled:          aiVisionEnabled,
 		AIVisionModel:            aiVisionModel,
-		AITextModel:              firstNonEmpty(strings.TrimSpace(os.Getenv("AI_TEXT_MODEL")), "yandexgpt-lite/latest"),
+		AITextModel:              firstNonEmpty(strings.TrimSpace(os.Getenv("AI_TEXT_MODEL")), "qwen3.6-35b-a3b"),
 		AIVisionStrict:           aiVisionStrict,
 		YandexFolderID:           strings.TrimSpace(os.Getenv("YANDEX_FOLDER_ID")),
 		YandexAPIKey:             strings.TrimSpace(os.Getenv("YANDEX_API_KEY")),

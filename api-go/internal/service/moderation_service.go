@@ -163,8 +163,8 @@ func (s *ModerationService) Start(ctx context.Context) {
 		log.Printf("AI moderation worker disabled (AI_MODERATION_ENABLED is false or Yandex credentials missing)")
 		return
 	}
-	log.Printf("AI moderation worker started. Poll interval: %ds, Vision enabled: %t (model: %s)",
-		int(math.Round(s.pollInterval.Seconds())), s.cfg.AIVisionEnabled, s.cfg.AIVisionModel)
+	log.Printf("AI moderation worker started. Poll interval: %ds, Text model: %s, Vision enabled: %t (model: %s)",
+		int(math.Round(s.pollInterval.Seconds())), s.cfg.AITextModel, s.cfg.AIVisionEnabled, s.cfg.AIVisionModel)
 	go s.run(ctx)
 }
 
@@ -351,6 +351,42 @@ func (s *ModerationService) moderateText(ctx context.Context, name string, descr
 		descriptionOrDefault(description, "не указано"),
 	)
 	userPrompt += "\n\nВажно: низкая цена сама по себе не является нарушением. Нельзя отклонять объявление только из-за цены без явных дополнительных признаков мошенничества, контактов, ссылок, предоплаты или спама."
+
+	var rawText string
+	var err error
+	if isLegacyYandexGPTModel(s.cfg.AITextModel) {
+		rawText, err = s.callYandexFoundationText(ctx, userPrompt)
+	} else {
+		rawText, err = s.callOpenAICompatText(ctx, userPrompt)
+	}
+	if err != nil {
+		log.Printf("AI moderation worker: text moderation request error: %v", err)
+		return fallbackTextResult(), nil
+	}
+	if strings.TrimSpace(rawText) == "" {
+		return fallbackTextResult(), nil
+	}
+
+	cleaned := cleanupModelJSON(rawText)
+	var parsed TextModerationResult
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
+		log.Printf("AI moderation worker: text moderation parse error: %v input=%s", err, cleaned)
+		return fallbackTextResult(), nil
+	}
+	if !validTextCategory(parsed.Category) || strings.TrimSpace(parsed.Reason) == "" && parsed.Category != "APPROVED" {
+		log.Printf("AI moderation worker: text moderation invalid payload: %s", cleaned)
+		return fallbackTextResult(), nil
+	}
+	parsed = normalizePriceOnlyModerationDecision(parsed)
+	return &parsed, nil
+}
+
+func isLegacyYandexGPTModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(m, "yandexgpt")
+}
+
+func (s *ModerationService) callYandexFoundationText(ctx context.Context, userPrompt string) (string, error) {
 	payload := map[string]any{
 		"modelUri": textModelURI(s.cfg.YandexFolderID, s.cfg.AITextModel),
 		"completionOptions": map[string]any{
@@ -366,12 +402,12 @@ func (s *ModerationService) moderateText(ctx context.Context, name string, descr
 
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, yandexTextEndpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	req.Header.Set("Authorization", "Api-Key "+s.cfg.YandexAPIKey)
 	req.Header.Set("Content-Type", "application/json")
@@ -380,15 +416,13 @@ func (s *ModerationService) moderateText(ctx context.Context, name string, descr
 	client.Timeout = textRequestTimeout
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("AI moderation worker: text moderation transport error: %v", err)
-		return fallbackTextResult(), nil
+		return "", fmt.Errorf("transport error: %w", err)
 	}
 	defer resp.Body.Close()
 
 	rawBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		log.Printf("AI moderation worker: text moderation bad status %d body=%s", resp.StatusCode, string(rawBody))
-		return fallbackTextResult(), nil
+		return "", fmt.Errorf("bad status %d body=%s", resp.StatusCode, string(rawBody))
 	}
 
 	var response struct {
@@ -401,29 +435,85 @@ func (s *ModerationService) moderateText(ctx context.Context, name string, descr
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(rawBody, &response); err != nil {
-		log.Printf("AI moderation worker: text moderation decode error: %v", err)
-		return fallbackTextResult(), nil
+		return "", fmt.Errorf("decode error: %w", err)
 	}
 	if len(response.Result.Alternatives) == 0 {
-		log.Printf("AI moderation worker: text moderation response missing alternatives")
-		return fallbackTextResult(), nil
+		return "", errors.New("response missing alternatives")
 	}
-
-	cleaned := cleanupModelJSON(response.Result.Alternatives[0].Message.Text)
-	var parsed TextModerationResult
-	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
-		log.Printf("AI moderation worker: text moderation parse error: %v input=%s", err, cleaned)
-		return fallbackTextResult(), nil
-	}
-	if !validTextCategory(parsed.Category) || strings.TrimSpace(parsed.Reason) == "" && parsed.Category != "APPROVED" {
-		log.Printf("AI moderation worker: text moderation invalid payload: %s", cleaned)
-		return fallbackTextResult(), nil
-	}
-	parsed = normalizePriceOnlyModerationDecision(parsed)
-	return &parsed, nil
+	return response.Result.Alternatives[0].Message.Text, nil
 }
 
-// textModelURI собирает modelUri для текстовой модерации. По умолчанию — дешёвая yandexgpt-lite.
+func (s *ModerationService) callOpenAICompatText(ctx context.Context, userPrompt string) (string, error) {
+	model := strings.TrimSpace(s.cfg.AITextModel)
+	if model == "" {
+		model = "qwen3.6-35b-a3b"
+	}
+	modelURI := model
+	if !strings.HasPrefix(modelURI, "gpt://") {
+		modelURI = fmt.Sprintf("gpt://%s/%s", s.cfg.YandexFolderID, model)
+	}
+
+	payload := map[string]any{
+		"model":       modelURI,
+		"max_tokens":  1200,
+		"temperature": 0.05,
+		"messages": []map[string]any{
+			{"role": "system", "content": textSystemPrompt},
+			{"role": "user", "content": userPrompt},
+		},
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, yandexVisionEndpoint, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Api-Key "+s.cfg.YandexAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-folder-id", s.cfg.YandexFolderID)
+
+	client := *s.httpClient
+	client.Timeout = visionRequestTimeout
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("transport error: %w", err)
+	}
+	defer resp.Body.Close()
+
+	rawBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("bad status %d body=%s", resp.StatusCode, string(rawBody))
+	}
+
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content          *string `json:"content"`
+				ReasoningContent *string `json:"reasoning_content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(rawBody, &response); err != nil {
+		return "", fmt.Errorf("decode error: %w, rawBody=%s", err, string(rawBody))
+	}
+	if len(response.Choices) == 0 {
+		return "", fmt.Errorf("response missing choices: %s", string(rawBody))
+	}
+	if response.Choices[0].Message.Content != nil && strings.TrimSpace(*response.Choices[0].Message.Content) != "" {
+		return *response.Choices[0].Message.Content, nil
+	}
+	if response.Choices[0].Message.ReasoningContent != nil && strings.TrimSpace(*response.Choices[0].Message.ReasoningContent) != "" {
+		log.Printf("AI moderation worker: [Text] Content is empty, falling back to ReasoningContent")
+		return *response.Choices[0].Message.ReasoningContent, nil
+	}
+	return "", fmt.Errorf("response missing content and reasoning_content: %s", string(rawBody))
+}
+
+// textModelURI собирает modelUri для legacy YandexGPT моделей.
 func textModelURI(folderID, model string) string {
 	model = strings.TrimSpace(model)
 	if model == "" {
