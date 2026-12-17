@@ -694,7 +694,7 @@ func (s *ProductService) ExtendProduct(ctx context.Context, productID, userID in
 	case errors.Is(err, repository.ErrExtendNotAllowed):
 		return nil, &AppError{400, fmt.Sprintf("Продлить можно только активное опубликованное объявление за %d дней до окончания срока", repository.ExtendWindowDays)}
 	case errors.Is(err, repository.ErrInsufficientFunds):
-		return nil, &AppError{400, fmt.Sprintf("Лимит бесплатных объявлений исчерпан. Для продления требуется %d ₽. Пополните баланс в профиле.", repository.AdListingCost)}
+		return nil, &AppError{400, fmt.Sprintf("Недостаточно средств на балансе. Продление объявления на 30 дней стоит %d ₽. Пополните баланс в профиле.", repository.AdListingCost)}
 	case err != nil:
 		return nil, err
 	}
@@ -755,7 +755,7 @@ func (s *ProductService) ToggleProduct(ctx context.Context, productID, userID in
 		return nil, &AppError{403, "Вы не можете редактировать не свой товар"}
 	}
 	if errors.Is(err, repository.ErrInsufficientFunds) {
-		return nil, &AppError{400, fmt.Sprintf("Лимит бесплатных объявлений исчерпан. Для продления объявления требуется %d ₽. Пополните баланс в профиле.", repository.AdListingCost)}
+		return nil, &AppError{400, fmt.Sprintf("Недостаточно средств на балансе. Продление объявления на 30 дней стоит %d ₽. Пополните баланс в профиле.", repository.AdListingCost)}
 	}
 	if err != nil {
 		return nil, err

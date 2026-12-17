@@ -979,14 +979,11 @@ func (r *ProductPG) ToggleProductTx(ctx context.Context, productID, userID int32
 		}, nil
 	}
 
-	// 3. Срок истёк — товар продлевается на 30 дней.
-	// Учитываем месячный лимит 6 бесплатных объявлений.
-	var freeLimit, usedAds int32
-	var lastReset time.Time
+	// 3. Срок истёк — продление объявления на 30 дней всегда стоит AdListingCost (50 ₽).
 	var balance, bonus float64
 	err = tx.QueryRow(ctx, `
-		SELECT "freeAdsLimit", "usedFreeAds", "lastAdLimitReset", "balance", "bonusBalance"
-		FROM "User" WHERE id = $1 FOR UPDATE`, userID).Scan(&freeLimit, &usedAds, &lastReset, &balance, &bonus)
+		SELECT "balance", "bonusBalance"
+		FROM "User" WHERE id = $1 FOR UPDATE`, userID).Scan(&balance, &bonus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -994,46 +991,22 @@ func (r *ProductPG) ToggleProductTx(ctx context.Context, productID, userID int32
 		return nil, err
 	}
 
-	lr := lastReset.UTC()
-	if now.Month() != lr.Month() || now.Year() != lr.Year() {
-		usedAds = 0
-		_, err = tx.Exec(ctx, `UPDATE "User" SET "usedFreeAds" = 0, "lastAdLimitReset" = $2, "updatedAt" = NOW() WHERE id = $1`, userID, now)
-		if err != nil {
-			return nil, err
-		}
+	total := balance + bonus
+	if total < float64(AdListingCost) {
+		return nil, ErrInsufficientFunds
 	}
-
-	if freeLimit <= 0 {
-		freeLimit = FreeAdsMonthlyLimit
+	rem := float64(AdListingCost)
+	bonusDeduct := bonus
+	if bonusDeduct > rem {
+		bonusDeduct = rem
 	}
-
-	wasPaid := false
-	var bonusDeduct, balDeduct float64
-
-	if usedAds >= freeLimit {
-		total := balance + bonus
-		if total < float64(AdListingCost) {
-			return nil, ErrInsufficientFunds
-		}
-		rem := float64(AdListingCost)
-		bonusDeduct = bonus
-		if bonusDeduct > rem {
-			bonusDeduct = rem
-		}
-		rem -= bonusDeduct
-		balDeduct = rem
-		_, err = tx.Exec(ctx, `
-			UPDATE "User" SET "bonusBalance" = "bonusBalance" - $2, "balance" = "balance" - $3, "updatedAt" = NOW() WHERE id = $1`,
-			userID, bonusDeduct, balDeduct)
-		if err != nil {
-			return nil, err
-		}
-		wasPaid = true
-	} else {
-		_, err = tx.Exec(ctx, `UPDATE "User" SET "usedFreeAds" = "usedFreeAds" + 1, "updatedAt" = NOW() WHERE id = $1`, userID)
-		if err != nil {
-			return nil, err
-		}
+	rem -= bonusDeduct
+	balDeduct := rem
+	_, err = tx.Exec(ctx, `
+		UPDATE "User" SET "bonusBalance" = "bonusBalance" - $2, "balance" = "balance" - $3, "updatedAt" = NOW() WHERE id = $1`,
+		userID, bonusDeduct, balDeduct)
+	if err != nil {
+		return nil, err
 	}
 
 	newExpiresAt := now.Add(30 * 24 * time.Hour)
@@ -1051,26 +1024,15 @@ func (r *ProductPG) ToggleProductTx(ctx context.Context, productID, userID int32
 		return nil, err
 	}
 
-	msg := "Объявление продлено на 30 дней"
-	if wasPaid {
-		msg = fmt.Sprintf("Объявление продлено на 30 дней. Списано %d ₽.", AdListingCost)
-	} else {
-		remaining := freeLimit - (usedAds + 1)
-		if remaining < 0 {
-			remaining = 0
-		}
-		msg = fmt.Sprintf("Объявление продлено на 30 дней. Использовано бесплатное объявление (осталось: %d).", remaining)
-	}
-
 	return &ToggleProductResult{
 		IsHide:          false,
 		Renewed:         true,
-		Paid:            wasPaid,
+		Paid:            true,
 		Cost:            AdListingCost,
 		BonusDeducted:   bonusDeduct,
 		BalanceDeducted: balDeduct,
 		ExpiresAt:       &newExpiresAt,
-		Message:         msg,
+		Message:         fmt.Sprintf("Объявление продлено на 30 дней. Списано %d ₽.", AdListingCost),
 	}, nil
 }
 
