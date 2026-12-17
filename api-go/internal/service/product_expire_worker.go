@@ -74,8 +74,7 @@ func (w *ProductExpiryWorker) deactivateExpired(ctx context.Context) {
 		log.Printf("product expiry worker: deactivated product #%d «%s» (userId=%d)", p.ID, p.Name, p.UserID)
 		msg := fmt.Sprintf(
 			"⏰ Ваше объявление «%s» (ID %d) автоматически снято с публикации — истёк 30-дневный срок размещения.\n\n"+
-				"Чтобы снова опубликовать объявление, перейдите в личный кабинет → «Мои объявления» → «Скрытые» и нажмите «Опубликовать снова»"+
-				" (или оформите продвижение для продления срока).",
+				"Чтобы вернуть объявление в продажу и продлить его на 30 дней, перейдите в личный кабинет → «Мои объявления» и нажмите на значок «глаз» (вернуть в продажу) на карточке.",
 			p.Name, p.ID,
 		)
 		if w.support != nil {
@@ -84,33 +83,67 @@ func (w *ProductExpiryWorker) deactivateExpired(ctx context.Context) {
 	}
 }
 
+// notifyExpiringSoon отправляет предупреждение ОДИН раз на объявление (ClaimExpiringNotices помечает его)
+// и ОДНИМ сообщением на продавца — со списком всех его объявлений, чтобы не спамить почту.
 func (w *ProductExpiryWorker) notifyExpiringSoon(ctx context.Context) {
-	expiring, err := w.repo.ProductsExpiringIn3Days(ctx)
+	expiring, err := w.repo.ClaimExpiringNotices(ctx)
 	if err != nil {
-		log.Printf("product expiry worker: ProductsExpiringIn3Days error: %v", err)
+		log.Printf("product expiry worker: ClaimExpiringNotices error: %v", err)
 		return
 	}
+	if len(expiring) == 0 {
+		return
+	}
+
+	type userBatch struct {
+		email string
+		items []repository.ExpiringProductRow
+	}
+	batches := map[int32]*userBatch{}
+	var order []int32
 	for _, p := range expiring {
-		log.Printf("product expiry worker: expiring soon product #%d «%s» (userId=%d)", p.ID, p.Name, p.UserID)
-		msg := fmt.Sprintf(
-			"⚠️ Ваше объявление «%s» (ID %d) будет автоматически снято с публикации через 3 дня — истекает 30-дневный срок.\n\n"+
-				"Чтобы продлить размещение, оформите продвижение или опубликуйте объявление заново после снятия.",
-			p.Name, p.ID,
-		)
-		if w.support != nil {
-			go w.support.NotifyUserBilling(context.Background(), p.UserID, msg)
+		b, ok := batches[p.UserID]
+		if !ok {
+			b = &userBatch{email: strings.TrimSpace(p.Email)}
+			batches[p.UserID] = b
+			order = append(order, p.UserID)
 		}
-		if email := strings.TrimSpace(p.Email); email != "" && !strings.HasSuffix(email, "@oauth.local") {
-			go w.sendMail(email,
-				"Объявление будет снято через 3 дня — TorguiSam.ru",
-				fmt.Sprintf(
-					"<p>Здравствуйте!</p>"+
-						"<p>Ваше объявление <b>«%s»</b> (ID %d) будет автоматически снято с публикации через 3 дня — истекает 30-дневный срок размещения.</p>"+
-						"<p>Чтобы продлить размещение, <a href=\"https://torguisam.ru/profile/my-products\">перейдите в личный кабинет</a>"+
-						" и оформите продвижение или опубликуйте объявление заново после снятия.</p>"+
-						"<p>С уважением, команда TorguiSam.ru</p>",
-					p.Name, p.ID,
-				),
+		b.items = append(b.items, p)
+	}
+
+	const maxListed = 10
+	for _, uid := range order {
+		b := batches[uid]
+		log.Printf("product expiry worker: expiring soon userId=%d products=%d", uid, len(b.items))
+
+		var textList, htmlList strings.Builder
+		for i, p := range b.items {
+			if i >= maxListed {
+				more := len(b.items) - maxListed
+				textList.WriteString(fmt.Sprintf("…и ещё %d\n", more))
+				htmlList.WriteString(fmt.Sprintf("<li>…и ещё %d</li>", more))
+				break
+			}
+			name := productExpiryTruncate(p.Name, 60)
+			textList.WriteString(fmt.Sprintf("• «%s» (ID %d)\n", name, p.ID))
+			htmlList.WriteString(fmt.Sprintf("<li><b>«%s»</b> (ID %d)</li>", name, p.ID))
+		}
+
+		if w.support != nil {
+			msg := "⚠️ Через 3 дня истекает срок размещения объявлений:\n" + textList.String() +
+				"\nЧтобы продлить, откройте «Мои объявления» и нажмите кнопку «Продлить» на карточке."
+			go w.support.NotifyUserBilling(context.Background(), uid, msg)
+		}
+		if b.email != "" && !strings.HasSuffix(b.email, "@oauth.local") {
+			go w.sendMail(b.email,
+				"Срок размещения объявлений истекает через 3 дня — TorguiSam.ru",
+				"<p>Здравствуйте!</p>"+
+					"<p>Через 3 дня будут автоматически сняты с публикации объявления (истекает 30-дневный срок размещения):</p>"+
+					"<ul>"+htmlList.String()+"</ul>"+
+					"<p>Чтобы продлить размещение, <a href=\"https://torguisam.ru/profile/my-products\">откройте «Мои объявления»</a>"+
+					" и нажмите кнопку «Продлить» на карточке объявления.</p>"+
+					"<p>Это письмо отправляется один раз для каждого объявления.</p>"+
+					"<p>С уважением, команда TorguiSam.ru</p>",
 			)
 		}
 	}

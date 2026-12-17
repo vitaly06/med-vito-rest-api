@@ -683,6 +683,35 @@ func (s *ProductService) GetProductCard(ctx context.Context, productID int32, vi
 	}, nil
 }
 
+// ExtendProduct продлевает активное объявление ещё на 30 дней (за 7 дней до окончания срока и позже).
+func (s *ProductService) ExtendProduct(ctx context.Context, productID, userID int32) (map[string]any, error) {
+	res, err := s.prod.ExtendProductTx(ctx, productID, userID)
+	switch {
+	case errors.Is(err, repository.ErrNotFound):
+		return nil, &AppError{404, "Товар не найден"}
+	case errors.Is(err, repository.ErrForbidden):
+		return nil, &AppError{403, "Вы не можете продлить не свой товар"}
+	case errors.Is(err, repository.ErrExtendNotAllowed):
+		return nil, &AppError{400, fmt.Sprintf("Продлить можно только активное опубликованное объявление за %d дней до окончания срока", repository.ExtendWindowDays)}
+	case errors.Is(err, repository.ErrInsufficientFunds):
+		return nil, &AppError{400, fmt.Sprintf("Лимит бесплатных объявлений исчерпан. Для продления требуется %d ₽. Пополните баланс в профиле.", repository.AdListingCost)}
+	case err != nil:
+		return nil, err
+	}
+	out := map[string]any{
+		"message": res.Message,
+		"renewed": true,
+		"paid":    res.Paid,
+	}
+	if res.ExpiresAt != nil {
+		out["expiresAt"] = res.ExpiresAt.Format(time.RFC3339)
+	}
+	if res.Paid {
+		out["cost"] = res.Cost
+	}
+	return out, nil
+}
+
 func (s *ProductService) ToggleProduct(ctx context.Context, productID, userID int32, isAdmin bool) (map[string]any, error) {
 	if isAdmin {
 		prodName, uid, _, ownerEmail, _ := s.prod.GetProductOwnerInfo(ctx, productID)

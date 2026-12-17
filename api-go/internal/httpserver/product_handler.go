@@ -607,6 +607,19 @@ func RegisterProductRoutes(app fiber.Router, p *service.ProductService, auth *se
 		return c.JSON(out)
 	})
 
+	g.Post("/extend/:id", sess, func(c *fiber.Ctx) error {
+		id, err := strconv.ParseInt(c.Params("id"), 10, 32)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"statusCode": 400, "message": "Некорректный id"})
+		}
+		me := authmw.UserFromLocals(c)
+		out, err := p.ExtendProduct(c.UserContext(), int32(id), me.ID)
+		if err != nil {
+			return writeAppError(c, err)
+		}
+		return c.JSON(out)
+	})
+
 	g.Put("/toggle-product/:id", sess, func(c *fiber.Ctx) error {
 		id, err := strconv.ParseInt(c.Params("id"), 10, 32)
 		if err != nil {
