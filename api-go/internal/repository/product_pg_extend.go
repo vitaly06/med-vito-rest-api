@@ -57,28 +57,45 @@ func (r *ProductPG) ExtendProductTx(ctx context.Context, productID, userID int32
 		base = now
 	}
 
+	var freeLimit, usedAds int32
+	var lastReset time.Time
 	var balance, bonus float64
 	err = tx.QueryRow(ctx, `
-		SELECT "balance", "bonusBalance"
-		FROM "User" WHERE id = $1 FOR UPDATE`, userID).Scan(&balance, &bonus)
+		SELECT "freeAdsLimit", "usedFreeAds", "lastAdLimitReset", "balance", "bonusBalance"
+		FROM "User" WHERE id = $1 FOR UPDATE`, userID).Scan(&freeLimit, &usedAds, &lastReset, &balance, &bonus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	lr := lastReset.UTC()
+	if now.Month() != lr.Month() || now.Year() != lr.Year() {
+		usedAds = 0
+		if _, err = tx.Exec(ctx, `UPDATE "User" SET "usedFreeAds" = 0, "lastAdLimitReset" = $2, "updatedAt" = NOW() WHERE id = $1`, userID, now); err != nil {
+			return nil, err
+		}
+	}
+	freeLimit = FreeAdsMonthlyLimit
 
-	if balance+bonus < float64(AdListingCost) {
-		return nil, ErrInsufficientFunds
-	}
-	rem := float64(AdListingCost)
-	bonusDeduct := bonus
-	if bonusDeduct > rem {
-		bonusDeduct = rem
-	}
-	rem -= bonusDeduct
-	balDeduct := rem
-	if _, err = tx.Exec(ctx, `UPDATE "User" SET "bonusBalance" = "bonusBalance" - $2, "balance" = "balance" - $3, "updatedAt" = NOW() WHERE id = $1`, userID, bonusDeduct, balDeduct); err != nil {
+	wasPaid := false
+	var bonusDeduct, balDeduct float64
+	if usedAds >= freeLimit {
+		if balance+bonus < float64(AdListingCost) {
+			return nil, ErrInsufficientFunds
+		}
+		rem := float64(AdListingCost)
+		bonusDeduct = bonus
+		if bonusDeduct > rem {
+			bonusDeduct = rem
+		}
+		rem -= bonusDeduct
+		balDeduct = rem
+		if _, err = tx.Exec(ctx, `UPDATE "User" SET "bonusBalance" = "bonusBalance" - $2, "balance" = "balance" - $3, "updatedAt" = NOW() WHERE id = $1`, userID, bonusDeduct, balDeduct); err != nil {
+			return nil, err
+		}
+		wasPaid = true
+	} else if _, err = tx.Exec(ctx, `UPDATE "User" SET "usedFreeAds" = "usedFreeAds" + 1, "updatedAt" = NOW() WHERE id = $1`, userID); err != nil {
 		return nil, err
 	}
 
@@ -90,15 +107,25 @@ func (r *ProductPG) ExtendProductTx(ctx context.Context, productID, userID int32
 		return nil, err
 	}
 
+	msg := "Объявление продлено на 30 дней"
+	if wasPaid {
+		msg = fmt.Sprintf("Объявление продлено на 30 дней. Списано %d ₽.", AdListingCost)
+	} else {
+		remaining := freeLimit - (usedAds + 1)
+		if remaining < 0 {
+			remaining = 0
+		}
+		msg = fmt.Sprintf("Объявление продлено на 30 дней. Использовано бесплатное объявление (осталось: %d).", remaining)
+	}
 	return &ToggleProductResult{
 		IsHide:          false,
 		Renewed:         true,
-		Paid:            true,
+		Paid:            wasPaid,
 		Cost:            AdListingCost,
 		BonusDeducted:   bonusDeduct,
 		BalanceDeducted: balDeduct,
 		ExpiresAt:       &newExpires,
-		Message:         fmt.Sprintf("Объявление продлено на 30 дней. Списано %d ₽.", AdListingCost),
+		Message:         msg,
 	}, nil
 }
 
