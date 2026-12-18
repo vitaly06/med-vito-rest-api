@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -318,7 +319,7 @@ func (s *ReviewService) AllReviewsToModerate(ctx context.Context) ([]map[string]
 }
 
 func (s *ReviewService) StartAIModerationWorker(ctx context.Context) {
-	if strings.TrimSpace(s.cfg.YandexAPIKey) == "" || strings.TrimSpace(s.cfg.YandexFolderID) == "" {
+	if !s.cfg.AIModerationEnabled || strings.TrimSpace(s.cfg.YandexAPIKey) == "" || strings.TrimSpace(s.cfg.YandexFolderID) == "" {
 		return
 	}
 	t := time.NewTicker(30 * time.Second)
@@ -355,56 +356,30 @@ func (s *ReviewService) runReviewAIPoll(ctx context.Context) error {
 			s.notifyReviewStatusAsync(ctx, it.ID, "DENIDED")
 			s.notifyReviewStatusInChatAsync(ctx, it.ID, "DENIDED")
 		default:
-			// Остается в ручной очереди MODERATE.
+			// Остается в ручной очереди MODERATE (уже помечен aiCheckedAt = NOW(), повторно в ИИ не пойдёт).
 		}
 	}
 	return nil
 }
 
 func (s *ReviewService) aiReviewDecision(ctx context.Context, text *string) (string, string, error) {
-	payload := map[string]any{
-		"modelUri": fmt.Sprintf("gpt://%s/yandexgpt/latest", s.cfg.YandexFolderID),
-		"completionOptions": map[string]any{
-			"stream":      false,
-			"temperature": 0.05,
-			"maxTokens":   200,
-		},
-		"messages": []map[string]string{
-			{"role": "system", "text": reviewAIPrompt},
-			{"role": "user", "text": "Отзыв: " + valueOrEmpty(text)},
-		},
+	model := strings.TrimSpace(s.cfg.AITextModel)
+	if model == "" {
+		model = "qwen3.6-35b-a3b"
 	}
-	raw, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://llm.api.cloud.yandex.net/foundationModels/v1/completion", bytes.NewReader(raw))
+
+	var rawText string
+	var err error
+	if isLegacyYandexGPTModel(model) {
+		rawText, err = s.aiReviewDecisionLegacy(ctx, model, text)
+	} else {
+		rawText, err = s.aiReviewDecisionOpenAICompat(ctx, model, text)
+	}
 	if err != nil {
 		return "", "", err
 	}
-	req.Header.Set("Authorization", "Api-Key "+s.cfg.YandexAPIKey)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return "", "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("ai status %d", resp.StatusCode)
-	}
-	var r struct {
-		Result struct {
-			Alternatives []struct {
-				Message struct {
-					Text string `json:"text"`
-				} `json:"message"`
-			} `json:"alternatives"`
-		} `json:"result"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
-		return "", "", err
-	}
-	if len(r.Result.Alternatives) == 0 {
-		return "", "", errors.New("no alternatives")
-	}
-	clean := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(r.Result.Alternatives[0].Message.Text, "```json", ""), "```", ""))
+
+	clean := cleanupModelJSON(rawText)
 	var parsed struct {
 		Decision string `json:"decision"`
 		Reason   string `json:"reason"`
@@ -417,6 +392,121 @@ func (s *ReviewService) aiReviewDecision(ctx context.Context, text *string) (str
 		return "", "", errors.New("invalid decision")
 	}
 	return d, parsed.Reason, nil
+}
+
+func (s *ReviewService) aiReviewDecisionLegacy(ctx context.Context, model string, text *string) (string, error) {
+	payload := map[string]any{
+		"modelUri": textModelURI(s.cfg.YandexFolderID, model),
+		"completionOptions": map[string]any{
+			"stream":      false,
+			"temperature": 0.05,
+			"maxTokens":   200,
+		},
+		"messages": []map[string]string{
+			{"role": "system", "text": reviewAIPrompt},
+			{"role": "user", "text": "Отзыв: " + valueOrEmpty(text)},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, yandexTextEndpoint, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Api-Key "+s.cfg.YandexAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("ai status %d", resp.StatusCode)
+	}
+	var r struct {
+		Result struct {
+			Alternatives []struct {
+				Message struct {
+					Text string `json:"text"`
+				} `json:"message"`
+			} `json:"alternatives"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return "", err
+	}
+	if len(r.Result.Alternatives) == 0 {
+		return "", errors.New("no alternatives")
+	}
+	return r.Result.Alternatives[0].Message.Text, nil
+}
+
+func (s *ReviewService) aiReviewDecisionOpenAICompat(ctx context.Context, model string, text *string) (string, error) {
+	modelURI := model
+	if !strings.HasPrefix(modelURI, "gpt://") {
+		modelURI = fmt.Sprintf("gpt://%s/%s", s.cfg.YandexFolderID, model)
+	}
+	efforts := []string{"none", "low", ""}
+	var lastErr error
+	for idx, effort := range efforts {
+		payload := map[string]any{
+			"model":       modelURI,
+			"max_tokens":  512,
+			"temperature": 0.05,
+			"messages": []map[string]any{
+				{"role": "system", "content": reviewAIPrompt},
+				{"role": "user", "content": "Отзыв: " + valueOrEmpty(text)},
+			},
+		}
+		if effort != "" {
+			payload["reasoning_effort"] = effort
+		}
+		raw, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, yandexVisionEndpoint, bytes.NewReader(raw))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Authorization", "Api-Key "+s.cfg.YandexAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-folder-id", s.cfg.YandexFolderID)
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		rawBody, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusBadRequest && idx < len(efforts)-1 {
+			lowBody := strings.ToLower(string(rawBody))
+			if strings.Contains(lowBody, "reasoning") || strings.Contains(lowBody, "effort") {
+				lastErr = fmt.Errorf("ai status 400 (effort=%s)", effort)
+				continue
+			}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("ai status %d", resp.StatusCode)
+		}
+		var r struct {
+			Choices []struct {
+				Message struct {
+					Content          *string `json:"content"`
+					ReasoningContent *string `json:"reasoning_content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(rawBody, &r); err != nil {
+			return "", err
+		}
+		if len(r.Choices) == 0 {
+			return "", errors.New("no choices")
+		}
+		if r.Choices[0].Message.Content != nil && strings.TrimSpace(*r.Choices[0].Message.Content) != "" {
+			return *r.Choices[0].Message.Content, nil
+		}
+		if r.Choices[0].Message.ReasoningContent != nil && strings.TrimSpace(*r.Choices[0].Message.ReasoningContent) != "" {
+			return *r.Choices[0].Message.ReasoningContent, nil
+		}
+		return "", errors.New("empty response")
+	}
+	return "", lastErr
 }
 
 func (s *ReviewService) notifyReviewStatusAsync(ctx context.Context, reviewID int32, status string) {

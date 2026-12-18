@@ -115,16 +115,28 @@ func (r *ReviewPG) ListPendingAIModeration(ctx context.Context, limit int) ([]Re
 	if limit <= 0 {
 		limit = 20
 	}
+	// Атомарно помечаем отобранные отзывы aiCheckedAt = NOW(), чтобы ни один отзыв
+	// не уходил в ИИ повторно каждые 30 секунд (даже если ИИ вернул MANUAL или ошибку).
 	rows, err := r.pool.Query(ctx, `
-		SELECT r.id, r.text, r.rating, r."createdAt",
+		WITH picked AS (
+			UPDATE "Review"
+			SET "aiCheckedAt" = NOW()
+			WHERE id IN (
+				SELECT id FROM "Review"
+				WHERE "moderateState" = 'MODERATE'::"ReviewModerate"
+				  AND "aiCheckedAt" IS NULL
+				ORDER BY "createdAt" ASC
+				LIMIT $1
+			)
+			RETURNING id, text, rating, "createdAt", "reviewedById", "reviewedUserId"
+		)
+		SELECT p.id, p.text, p.rating, p."createdAt",
 		       a.id, a."fullName", a.email,
 		       s.id, s."fullName", s.email
-		FROM "Review" r
-		JOIN "User" a ON a.id = r."reviewedById"
-		JOIN "User" s ON s.id = r."reviewedUserId"
-		WHERE r."moderateState" = 'MODERATE'::"ReviewModerate"
-		ORDER BY r."createdAt" ASC
-		LIMIT $1`, limit)
+		FROM picked p
+		JOIN "User" a ON a.id = p."reviewedById"
+		JOIN "User" s ON s.id = p."reviewedUserId"
+		ORDER BY p."createdAt" ASC`, limit)
 	if err != nil {
 		return nil, err
 	}
